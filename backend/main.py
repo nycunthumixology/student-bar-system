@@ -26,6 +26,7 @@ from backend.routers import (
     reorder,
     staff,
     stats,
+    stock_movements,
     substitutes,
 )
 from backend.ws import manager
@@ -91,6 +92,7 @@ app.include_router(stats.router)
 app.include_router(substitutes.router)
 app.include_router(reorder.router)
 app.include_router(staff.router)
+app.include_router(stock_movements.router)
 app.include_router(history.router)
 
 

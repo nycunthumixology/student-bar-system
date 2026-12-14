@@ -64,6 +64,18 @@ _LOG_SQL = text(
     """
 )
 
+# 帶用途的版本（非營業使用）。還沒跑 migration 的資料庫沒有 purpose 欄位，
+# 營業扣料走上面那條，不受影響
+_LOG_SQL_PURPOSE = text(
+    """
+    INSERT INTO stock_movements
+        (ingredient_id, ingredient_name, unit, quantity, kind,
+         group_id, order_item_id, note, purpose)
+    VALUES (:ingredient_id, :name, :unit, :quantity, :kind,
+            :group_id, :order_item_id, :note, :purpose)
+    """
+)
+
 # 這一杯在紀錄上的淨扣除量（負數），依原料加總
 _NET_SQL = text(
     """
@@ -78,13 +90,17 @@ _NET_SQL = text(
 
 
 def log_movement(db: Connection, *, ingredient_id, name, unit, quantity, kind,
-                 group_id=None, order_item_id=None, note=None) -> None:
+                 group_id=None, order_item_id=None, note=None, purpose=None) -> None:
     """記一筆庫存異動（未 commit）。quantity 正數是增加、負數是減少。"""
-    db.execute(_LOG_SQL, {
+    params = {
         "ingredient_id": ingredient_id, "name": name, "unit": unit,
         "quantity": round(quantity, 3), "kind": kind,
         "group_id": group_id, "order_item_id": order_item_id, "note": note,
-    })
+    }
+    if purpose is None:
+        db.execute(_LOG_SQL, params)
+    else:
+        db.execute(_LOG_SQL_PURPOSE, {**params, "purpose": purpose})
 
 
 def usage_for(db: Connection, drink_id: int, quantity: int,

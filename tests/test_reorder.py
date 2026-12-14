@@ -43,11 +43,12 @@ def test_lead_time_and_service_level_change_safety_stock():
 
 
 def test_defaults_when_optional_params_blank():
-    """持有成本率、前置時間、服務水準空白時用 20%、1 晚、95%。"""
+    """持有成本率、前置時間、服務水準空白時用 20%、1 晚、95%；一年營業夜數預設 16。"""
     p = Params(bottle_ml=700, bottle_price=700, order_cost=50)
     r = compute(NIGHTS, 0, p)
     assert r["safety_stock"] == pytest.approx(1.65 * SIGMA)
-    assert r["eoq_bottles"] == pytest.approx(math.sqrt(2 * (3000 / 700) * 50 / 140))
+    assert r["annual_demand"] == pytest.approx(100 * 16)
+    assert r["eoq_bottles"] == pytest.approx(math.sqrt(2 * (1600 / 700) * 50 / 140))
 
 
 def test_exact_integer_eoq_is_not_rounded_up_again():
@@ -73,11 +74,14 @@ def test_small_eoq_rounds_up_and_at_least_one_bottle():
 
 
 def test_not_enough_nights():
-    r = compute(NIGHTS[:7], 500, FULL)
+    r = compute(NIGHTS[:5], 500, FULL)                     # 預設門檻 6 晚
     assert r["status"] == "資料不足"
-    assert r["nights"] == 7
+    assert r["nights"] == 5
     for key in ("safety_stock", "reorder_point", "suggested_bottles", "should_reorder"):
         assert r[key] is None
+    assert compute(NIGHTS[:6], 500, FULL)["status"] == "正常"
+    # 門檻可以調：調成 8 晚，7 晚就不夠
+    assert compute(NIGHTS[:7], 500, FULL, min_nights=8)["status"] == "資料不足"
 
 
 @pytest.mark.parametrize("missing, label", [
@@ -168,7 +172,7 @@ def test_reorder_api(ledger):
     engine, gin, bombay = ledger
     data = _client().get("/api/reorder?window=12&nights_per_year=30").json()
     assert data["ready"] is True and data["logged_nights"] == 9
-    assert data["usage_kinds"] == ["營業扣除", "取消加回"]
+    assert data["usage_kinds"] == ["營業扣除", "取消加回", "非營業使用"]
     rows = {r["name"]: r for r in data["rows"]}
 
     g = rows["琴酒"]
@@ -184,9 +188,13 @@ def test_reorder_api(ledger):
         math.sqrt(2 * (mean * 30 / 700) * 50 / 140)))
 
     b = rows["Bombay"]
-    assert b["status"] == "資料不足" and b["nights"] == 5 and b["min_nights"] == 8
+    assert b["status"] == "資料不足" and b["nights"] == 5 and b["min_nights"] == 6
 
-    assert _client().get("/api/reorder?window=5").status_code == 422   # 少於 8 晚不能選
+    # 門檻不能大於看的晚數；調成 5 晚，Bombay 的 5 晚就夠了
+    assert _client().get("/api/reorder?window=5").status_code == 400
+    rows5 = {r["name"]: r for r in _client().get(
+        "/api/reorder?window=12&min_nights=5").json()["rows"]}
+    assert rows5["Bombay"]["status"] == "缺少參數"          # 資料夠了，只是沒填單價
 
 
 def test_reorder_params_edit_and_validation(ledger):
@@ -214,4 +222,4 @@ def test_reorder_before_migration(ledger):
     assert client.patch(f"/api/ingredients/{gin}",
                         json={"bottle_ml": 700}).status_code == 503
     assert client.patch(f"/api/ingredients/{gin}",
-                        json={"current_stock": 10}).status_code == 200   # 其他欄位照常
+                        json={"reorder_point": 10}).status_code == 200   # 其他欄位照常

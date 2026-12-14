@@ -158,6 +158,8 @@ _MIGRATIONS = [
     ("order_groups", "claimed_at", "TIMESTAMPTZ"),
     # 事件紀錄的補充說明（延後多久、由誰改由誰做）；既有紀錄一律 NULL
     ("order_events", "detail", "TEXT"),
+    # 非營業使用的用途（after_service／other）；既有紀錄一律 NULL
+    ("stock_movements", "purpose", "TEXT"),
 ]
 
 
@@ -208,6 +210,11 @@ def substitutions_ready(conn: Connection) -> bool:
         and table_exists(conn, "order_item_substitutions")
         and _column_exists(conn, "ingredients", "substitute_group_id")
     )
+
+
+def manual_moves_ready(conn) -> bool:
+    """可以登錄非營業使用／進貨／盤點調整嗎（要有庫存異動紀錄與用途欄位）。"""
+    return stock_ledger_ready(conn) and _column_exists(conn, "stock_movements", "purpose")
 
 
 def claim_ready(conn) -> bool:
@@ -289,6 +296,10 @@ def pending_migrations() -> list[str]:
                 conn, "business_day_deletions"
             ):
                 notes.append("還沒有 business_day_deletions 表，後台無法刪除營業日")
+            if table_exists(conn, "stock_movements") and not _column_exists(
+                conn, "stock_movements", "purpose"
+            ):
+                notes.append("stock_movements 還沒有 purpose 欄位，無法登錄庫存異動")
             if table_exists(conn, "order_groups") and not claim_ready(conn):
                 notes.append("還沒有工作人員名單與認領欄位，吧台頁無法記錄是誰做的")
             if table_exists(conn, "order_groups") and not delays_ready(conn):

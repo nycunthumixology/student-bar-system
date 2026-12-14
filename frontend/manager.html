@@ -21,6 +21,44 @@
   <!-- 今日頭條數字 -->
   <section class="kpi-row" id="kpi-row"></section>
 
+  <!-- 庫存異動登錄：收店後、社課後用手機登記非營業使用／進貨／盤點（manager.js） -->
+  <main class="layout-one-col">
+    <section class="panel" id="movement-panel">
+      <h2>庫存異動登錄</h2>
+      <p class="group-hint">收店後、社課後、進貨或盤點時登記。營業時下單扣的料系統會自動記，不用在這裡登。</p>
+      <form id="movement-form" class="movement-form" novalidate>
+        <label class="mv-field">原料
+          <select id="mv-ingredient"><option value="">選擇原料…</option></select>
+        </label>
+        <fieldset class="mv-choice">
+          <legend>類型</legend>
+          <label><input type="radio" name="mv-kind" value="non_sale_use"><span>非營業使用</span></label>
+          <label><input type="radio" name="mv-kind" value="purchase"><span>進貨</span></label>
+          <label><input type="radio" name="mv-kind" value="stock_adjust"><span>盤點調整</span></label>
+        </fieldset>
+        <fieldset class="mv-choice" id="mv-purpose" hidden>
+          <legend>用途</legend>
+          <label><input type="radio" name="mv-purpose" value="after_service"><span>營業後社員用酒</span></label>
+          <label><input type="radio" name="mv-purpose" value="other"><span>社課／其他時段使用</span></label>
+        </fieldset>
+        <label class="mv-field"><span id="mv-amount-label">數量</span>
+          <span class="mv-amount-row">
+            <input type="number" id="mv-amount" inputmode="decimal" step="any" min="0">
+            <select id="mv-unit" aria-label="單位"></select>
+          </span>
+        </label>
+        <p id="mv-preview" class="mv-preview"></p>
+        <label class="mv-field">備註（選填）
+          <input type="text" id="mv-note" maxlength="200" placeholder="例：社課示範 Gin Fizz">
+        </label>
+        <p id="mv-error" class="mv-error" role="alert"></p>
+        <button type="submit" id="mv-submit" class="btn btn-primary mv-submit" disabled>送出</button>
+      </form>
+      <h3 class="history-subtitle">最近的登記</h3>
+      <ul id="mv-recent" class="mv-recent"><li class="placeholder">載入中…</li></ul>
+    </section>
+  </main>
+
   <main class="layout-one-col">
     <!-- 全局訂單總覽 -->
     <section class="panel">
@@ -105,8 +143,9 @@
       <h2>補貨建議</h2>
       <p id="reorder-intro" class="reorder-intro">載入中…</p>
       <div class="reorder-controls">
-        <label>最近 <input type="number" id="reorder-window" min="8" max="90" step="1" value="12"> 個營業夜</label>
-        <label>一年營業 <input type="number" id="reorder-npy" min="1" max="366" step="1" value="30"> 晚</label>
+        <label>最近 <input type="number" id="reorder-window" min="1" max="90" step="1" value="12"> 個營業夜</label>
+        <label>一年營業 <input type="number" id="reorder-npy" min="1" max="366" step="1" value="16"> 晚</label>
+        <label>至少 <input type="number" id="reorder-min" min="1" max="90" step="1" value="6"> 晚才計算</label>
         <label class="inline-check"><input type="checkbox" id="reorder-only"> 只顯示建議補貨</label>
       </div>
       <div class="table-scroll">

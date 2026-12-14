@@ -112,9 +112,9 @@ CREATE INDEX IF NOT EXISTS idx_substitutions_item ON order_item_substitutions (o
 -- 中間改過配方或換過酒，加回的量也不會錯。
 --   sale_deduct    營業扣除（下單）
 --   cancel_return  取消加回（取消訂單、單杯取消、修改訂單時退回舊品項）
---   non_sale_use   非營業使用   ┐
---   purchase       進貨         ├ 先保留，之後做非營業用量登錄與進貨登錄時用
---   stock_adjust   盤點調整     ┘
+--   non_sale_use   非營業使用（後台「庫存異動登錄」，收店後社員用酒、社課等）
+--   purchase       進貨
+--   stock_adjust   盤點調整（記的是盤點數字和原本庫存的差額）
 -- 和 order_events 一樣不設外鍵：訂單或原料刪掉了，紀錄仍然留著，名稱存快照。
 CREATE TABLE IF NOT EXISTS stock_movements (
     id              SERIAL           PRIMARY KEY,
@@ -128,7 +128,12 @@ CREATE TABLE IF NOT EXISTS stock_movements (
     group_id        INTEGER,                   -- order_groups.id，與訂單無關時為 NULL
     order_item_id   INTEGER,                   -- order_items.id，與某一杯無關時為 NULL
     note            TEXT,
-    created_at      TIMESTAMPTZ      NOT NULL DEFAULT NOW()
+    created_at      TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+    -- 非營業使用的用途，決定補貨計算把它算進哪一個營業夜：
+    --   after_service  營業後社員用酒 → 最近一次已經過去的營業夜
+    --   other          社課／其他時段使用 → 下一個營業夜
+    -- 其他類型是 NULL
+    purpose         TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_movements_item ON stock_movements (order_item_id);

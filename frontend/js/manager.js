@@ -374,7 +374,18 @@ document.addEventListener("DOMContentLoaded", () => {
             : ""}
         </td>
         <td><input type="number" step="0.01" min="0" value="${i.current_stock}"
-                   data-field="stock" class="stock-input" ${off}></td>
+                   data-field="stock" data-original="${i.current_stock}" class="stock-input" ${off}>
+            <select data-field="stock-reason" class="stock-input stock-reason" title="改了庫存數字要選原因" hidden>
+              <option value="">改庫存的原因…</option>
+              <option value="non_sale_use">非營業使用</option>
+              <option value="purchase">進貨</option>
+              <option value="stock_adjust">盤點調整</option>
+            </select>
+            <select data-field="stock-purpose" class="stock-input stock-reason" hidden>
+              <option value="">用途…</option>
+              <option value="after_service">營業後社員用酒</option>
+              <option value="other">社課／其他時段使用</option>
+            </select></td>
         <td><input type="text" value="${escapeHtml(i.unit)}" data-field="unit" class="stock-input unit-input"></td>
         <td><input type="number" step="0.01" min="0" value="${i.reorder_point}"
                    data-field="reorder" class="stock-input" ${off}></td>
@@ -422,6 +433,23 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // 勾／取消「無限制供應」時即時切換庫存欄位的可用狀態。
   // 數值不動，所以取消勾選後原本的庫存就直接回來了。
+  // 庫存數字一改，就要選原因（沒選不能存）；非營業使用還要選用途
+  function syncStockReason(tr) {
+    const stock = tr.querySelector('[data-field="stock"]');
+    const reason = tr.querySelector('[data-field="stock-reason"]');
+    const purpose = tr.querySelector('[data-field="stock-purpose"]');
+    if (!stock || !reason) return;
+    const changed = stock.value !== "" && Number(stock.value) !== Number(stock.dataset.original);
+    reason.hidden = !changed;
+    purpose.hidden = !changed || reason.value !== "non_sale_use";
+  }
+  stockBody.addEventListener("input", (e) => {
+    if (e.target.matches('[data-field="stock"]')) syncStockReason(e.target.closest("tr"));
+  });
+  stockBody.addEventListener("change", (e) => {
+    if (e.target.matches('[data-field="stock-reason"]')) syncStockReason(e.target.closest("tr"));
+  });
+
   stockBody.addEventListener("change", (e) => {
     const box = e.target.closest('[data-field="unlimited"]');
     if (!box) return;
@@ -447,6 +475,7 @@ document.addEventListener("DOMContentLoaded", () => {
     subReady = groups.ready;
     subGroups = groups.groups;
     renderGroups();
+    renderMovementIngredients(ingredients);
 
     const low = ingredients.filter((i) => i.current_stock < i.reorder_point);
     alertList.innerHTML = low.length
@@ -514,6 +543,20 @@ document.addEventListener("DOMContentLoaded", () => {
           reorder_point: reorder,
           is_unlimited: unlimited,
         };
+        // 改了庫存數字：一定要選原因，和「庫存異動登錄」寫進同一份異動紀錄
+        const stockInput = tr.querySelector('[data-field="stock"]');
+        if (Number(stockInput.value) !== Number(stockInput.dataset.original)) {
+          payload.stock_reason = value("stock-reason");
+          payload.stock_purpose = value("stock-purpose") || null;
+          if (!payload.stock_reason) {
+            alert("改了庫存數量，請選擇原因（非營業使用／進貨／盤點調整）");
+            return;
+          }
+          if (payload.stock_reason === "non_sale_use" && !payload.stock_purpose) {
+            alert("非營業使用請選擇用途（營業後社員用酒／社課／其他時段使用）");
+            return;
+          }
+        }
         // 資料庫還沒升級時沒有群組欄位，不送，免得整筆存不進去
         const groupSel = tr.querySelector('[data-field="group"]');
         if (groupSel) payload.substitute_group_id = groupSel.value ? Number(groupSel.value) : null;
@@ -559,6 +602,121 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  // ---------------- 庫存異動登錄 ----------------
+  // 非營業使用／進貨／盤點調整。規則在後端 backend/stock_moves.py，這裡只先擋明顯不完整的輸入
+  const mvForm = document.getElementById("movement-form");
+  const mvIngredient = document.getElementById("mv-ingredient");
+  const mvPurposeBox = document.getElementById("mv-purpose");
+  const mvAmount = document.getElementById("mv-amount");
+  const mvAmountLabel = document.getElementById("mv-amount-label");
+  const mvUnit = document.getElementById("mv-unit");
+  const mvNote = document.getElementById("mv-note");
+  const mvPreview = document.getElementById("mv-preview");
+  const mvError = document.getElementById("mv-error");
+  const mvSubmit = document.getElementById("mv-submit");
+  const mvRecent = document.getElementById("mv-recent");
+  let mvIngredients = []; // 可以登記的原料（不含無限制供應）
+  let mvLastKind = "";
+
+  const MV_AMOUNT_LABEL = {
+    non_sale_use: "用掉多少",
+    purchase: "買了多少",
+    stock_adjust: "盤點後的實際數量",
+  };
+  const radio = (name) => mvForm.querySelector(`input[name="${name}"]:checked`)?.value ?? "";
+  const signed = (n) => (n > 0 ? `+${fmtQty(n)}` : n < 0 ? `−${fmtQty(-n)}` : "±0");
+
+  function renderMovementIngredients(ingredients) {
+    const keep = mvIngredient.value;
+    mvIngredients = ingredients.filter((i) => !i.is_unlimited);
+    mvIngredient.innerHTML = '<option value="">選擇原料…</option>' + mvIngredients
+      .map((i) => `<option value="${i.id}">${escapeHtml(i.name)}（${fmtQty(i.current_stock)} ${
+        escapeHtml(i.unit)}）</option>`)
+      .join("");
+    if (mvIngredients.some((i) => String(i.id) === keep)) mvIngredient.value = keep;
+    updateMovement();
+  }
+
+  function updateMovement() {
+    const ing = mvIngredients.find((i) => String(i.id) === mvIngredient.value);
+    const kind = radio("mv-kind");
+    mvPurposeBox.hidden = kind !== "non_sale_use";
+    mvAmountLabel.textContent = MV_AMOUNT_LABEL[kind] ?? "數量";
+    // 單位：原料自己的單位；有填每瓶容量的，進貨與盤點也可以用「瓶」。
+    // 換了類型就回到原料自己的單位，避免上一筆選的「瓶」被帶到下一筆
+    const unitKeep = kind === mvLastKind ? mvUnit.value : "";
+    mvLastKind = kind;
+    const bottleOk = ing?.bottle_ml && kind !== "non_sale_use";
+    mvUnit.innerHTML = `<option value="">${escapeHtml(ing?.unit ?? "ml")}</option>` +
+      (bottleOk ? `<option value="bottle">瓶（${fmtQty(ing.bottle_ml)} ${escapeHtml(ing.unit)}）</option>` : "");
+    mvUnit.value = bottleOk ? unitKeep : "";
+
+    const amount = mvAmount.value === "" ? null : Number(mvAmount.value);
+    let preview = "";
+    if (ing && kind && amount != null && Number.isFinite(amount)) {
+      const base = mvUnit.value === "bottle" ? amount * ing.bottle_ml : amount;
+      const delta = kind === "non_sale_use" ? -base
+        : kind === "purchase" ? base : base - ing.current_stock;
+      preview = `庫存 ${fmtQty(ing.current_stock)} → ${fmtQty(ing.current_stock + delta)} ${
+        ing.unit}（${signed(delta)}）`;
+    }
+    mvPreview.textContent = preview;
+    mvSubmit.disabled = !(ing && kind && amount != null && Number.isFinite(amount) &&
+      (kind !== "non_sale_use" || radio("mv-purpose")));
+  }
+
+  mvForm.addEventListener("input", updateMovement);
+  mvForm.addEventListener("change", updateMovement);
+
+  mvForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (mvSubmit.disabled) return;
+    mvSubmit.disabled = true;
+    mvError.textContent = "";
+    try {
+      const r = await apiSend("POST", "/stock-movements", {
+        ingredient_id: Number(mvIngredient.value),
+        kind: radio("mv-kind"),
+        amount: Number(mvAmount.value),
+        unit: mvUnit.value || null,
+        purpose: radio("mv-purpose") || null,
+        note: mvNote.value.trim() || null,
+      });
+      // 送出後清掉類型、用途、數量與備註，下一筆一定要重新選，避免手滑重複登記
+      mvForm.querySelectorAll('input[type="radio"]').forEach((el) => { el.checked = false; });
+      mvAmount.value = "";
+      mvNote.value = "";
+      mvUnit.value = "";
+      mvLastKind = "";
+      await Promise.all([refreshStock(), refreshMovements(), refreshReorder()]);
+      mvPreview.textContent = `✓ 已登記：${r.name} ${signed(r.delta)} ${r.unit}，庫存 ${fmtQty(r.after)} ${r.unit}`;
+    } catch (err) {
+      mvError.textContent = `沒有登記：${err.message}`;
+      updateMovement();
+    }
+  });
+
+  async function refreshMovements() {
+    let rows;
+    try {
+      rows = await apiGet("/stock-movements?limit=15");
+    } catch (err) {
+      mvRecent.innerHTML = `<li class="placeholder">讀取失敗：${escapeHtml(err.message)}</li>`;
+      return;
+    }
+    mvRecent.innerHTML = rows.length
+      ? rows.map((m) => `
+          <li>
+            <span class="mv-time">${escapeHtml(m.created_at.slice(5, 16).replace("T", " "))}</span>
+            <strong>${escapeHtml(m.ingredient_name)}</strong>
+            <span class="badge badge-move">${escapeHtml(m.kind_label)}</span>
+            ${m.purpose_label ? `<small>${escapeHtml(m.purpose_label)}</small>` : ""}
+            <span class="mv-qty">${signed(m.quantity)} ${escapeHtml(m.unit)}</span>
+            ${m.note ? `<small class="mv-note">${escapeHtml(m.note)}</small>` : ""}
+          </li>`).join("")
+      : '<li class="placeholder">還沒有登記過</li>';
+  }
+
   // ---------------- 補貨建議 ----------------
   const reorderBody = document.getElementById("reorder-body");
   const reorderIntro = document.getElementById("reorder-intro");
@@ -598,9 +756,10 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     reorderIntro.textContent =
-      `用量 = 庫存異動紀錄中的「${d.usage_kinds.join("」與「")}」淨額，依營業夜（凌晨 5 點換日）加總，` +
-      `取最近 ${d.window} 個有營業的晚上（目前累積 ${d.logged_nights} 晚）。` +
-      "試酒、員工飲用、打翻等非營業用量還沒有記錄，在那之前數字會偏低。";
+      "每晚用量 = 營業扣除 − 取消加回 + 非營業使用，依營業夜（凌晨 5 點換日）歸類；進貨和盤點調整不算。" +
+      `取最近 ${d.window} 個有營業的晚上（目前累積 ${d.logged_nights} 晚），少於 ${d.min_nights} 晚顯示資料不足。` +
+      "營業後社員用酒算進當晚；兩次營業之間的社課等非營業用量，會算進下一個營業夜。" +
+      "沒在「庫存異動登錄」登記的非營業用量算不到，數字會偏低。建議每次營業前兩三天查看一次。";
     const rows = reorderOnly.checked ? d.rows.filter((r) => r.should_reorder) : d.rows;
     reorderBody.innerHTML = rows.length
       ? rows.map(reorderRow).join("")
@@ -608,13 +767,19 @@ document.addEventListener("DOMContentLoaded", () => {
           reorderOnly.checked ? "目前沒有建議補貨的原料" : "尚無資料"}</td></tr>`;
   }
 
+  const reorderMin = document.getElementById("reorder-min");
+
   async function refreshReorder() {
-    const win = Math.max(8, Math.min(90, Math.round(Number(reorderWindow.value) || 12)));
-    const npy = Math.max(1, Math.min(366, Number(reorderNpy.value) || 30));
-    reorderData = await apiGet(`/reorder?window=${win}&nights_per_year=${npy}`);
+    const win = Math.max(1, Math.min(90, Math.round(Number(reorderWindow.value) || 12)));
+    const npy = Math.max(1, Math.min(366, Number(reorderNpy.value) || 16));
+    // 「至少幾晚」不能比「最近幾晚」多，自動壓下來
+    const min = Math.max(1, Math.min(win, Math.round(Number(reorderMin.value) || 6)));
+    reorderMin.value = min;
+    reorderData = await apiGet(`/reorder?window=${win}&nights_per_year=${npy}&min_nights=${min}`);
     renderReorder();
   }
 
+  reorderMin.addEventListener("change", refreshReorder);
   reorderWindow.addEventListener("change", refreshReorder);
   reorderNpy.addEventListener("change", refreshReorder);
   reorderOnly.addEventListener("change", renderReorder);
@@ -858,6 +1023,7 @@ document.addEventListener("DOMContentLoaded", () => {
     refreshStock();
     refreshReorder();
     refreshStaff();
+    refreshMovements();
     await refreshDrinks();
     await loadRecipe();
   }
@@ -872,7 +1038,10 @@ document.addEventListener("DOMContentLoaded", () => {
     if (msg.event === "stock_alert" || msg.event?.startsWith("ingredient_") ||
         msg.event === "substitute_updated") refreshStock();
     // 下單、取消都會動到庫存（推播 ingredient_updated），補貨建議跟著重算
-    if (msg.event?.startsWith("ingredient_")) refreshReorder();
+    if (msg.event?.startsWith("ingredient_")) {
+      refreshReorder();
+      refreshMovements(); // 別台手機登記的也會出現在「最近的登記」
+    }
     if (msg.event?.startsWith("drink_")) refreshDrinks();
     if (msg.event === "staff_updated") refreshStaff();
     if (msg.event === "recipe_updated" && Number(msg.drink_id) === Number(recipeSelect.value)) {

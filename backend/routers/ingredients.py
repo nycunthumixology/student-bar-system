@@ -5,7 +5,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
-from backend import inventory
+from backend import inventory, stock_moves
 from backend.database import (
     get_db,
     reorder_ready,
@@ -13,7 +13,7 @@ from backend.database import (
     rows_to_dicts,
     substitutions_ready,
 )
-from backend.models import IngredientCreate, IngredientUpdate, StockAdjust
+from backend.models import IngredientCreate, IngredientUpdate
 from backend.ws import manager
 
 router = APIRouter(prefix="/api/ingredients", tags=["ingredients"])
@@ -134,6 +134,9 @@ async def update_ingredient(
 ):
     _get_or_404(db, ingredient_id)
     fields = payload.model_dump(exclude_unset=True)
+    reason = fields.pop("stock_reason", None)
+    purpose = fields.pop("stock_purpose", None)
+    note = fields.pop("stock_note", None)
     if not fields:
         raise HTTPException(status_code=400, detail="沒有要更新的欄位")
     for name in ("current_stock", "reorder_point"):
@@ -148,39 +151,23 @@ async def update_ingredient(
         _check_group(db, fields["substitute_group_id"])
     _check_reorder_params(db, fields)
 
-    sets = ", ".join(f"{name} = :{name}" for name in fields)
+    # 庫存數字不直接寫：有改到就要選原因，和「庫存異動登錄」走同一個函式寫進異動紀錄
+    new_stock = fields.pop("current_stock", None)
     try:
-        db.execute(
-            text(f"UPDATE ingredients SET {sets} WHERE id = :id"),
-            {**fields, "id": ingredient_id},
-        )
+        if new_stock is not None:
+            stock_moves.from_new_stock(
+                db, ingredient_id, new_stock, reason=reason, purpose=purpose, note=note
+            )
+        if fields:
+            sets = ", ".join(f"{name} = :{name}" for name in fields)
+            db.execute(
+                text(f"UPDATE ingredients SET {sets} WHERE id = :id"),
+                {**fields, "id": ingredient_id},
+            )
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="原料名稱已存在")
-    await inventory.broadcast_stock_events(db, manager, [ingredient_id])
-    return _get_or_404(db, ingredient_id)
-
-
-@router.patch("/{ingredient_id}/stock")
-async def adjust_stock(
-    ingredient_id: int,
-    payload: StockAdjust,
-    db: Connection = Depends(get_db),
-):
-    """庫存增減（正數進貨、負數耗損），不會扣到負值以下。"""
-    row = _get_or_404(db, ingredient_id)
-    new_stock = round(row["current_stock"] + payload.delta, 3)
-    if new_stock < 0:
-        raise HTTPException(
-            status_code=409,
-            detail=f"庫存不足：目前 {row['current_stock']} {row['unit']}",
-        )
-    db.execute(
-        text("UPDATE ingredients SET current_stock = :stock WHERE id = :id"),
-        {"stock": new_stock, "id": ingredient_id},
-    )
-    db.commit()
     await inventory.broadcast_stock_events(db, manager, [ingredient_id])
     return _get_or_404(db, ingredient_id)
 

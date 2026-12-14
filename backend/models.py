@@ -75,16 +75,15 @@ class IngredientUpdate(BaseModel):
     holding_rate: Optional[float] = None
     lead_time_nights: Optional[int] = None
     service_level: Optional[int] = None
+    # 改了 current_stock 時一定要帶原因（non_sale_use／purchase／stock_adjust），不預設；
+    # 非營業使用還要帶用途。實際寫入走 backend/stock_moves.py，和庫存異動登錄同一套
+    stock_reason: Optional[str] = None
+    stock_purpose: Optional[str] = None
+    stock_note: Optional[str] = None
 
 
 class SubstituteGroupCreate(BaseModel):
     name: str
-
-
-class StockAdjust(BaseModel):
-    """庫存增減：正數進貨、負數耗損。"""
-
-    delta: float
 
 
 # ---------- recipes ----------

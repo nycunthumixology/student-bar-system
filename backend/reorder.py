@@ -4,9 +4,14 @@
 - compute()：純計算，給一串每晚用量和參數就算出結果，不碰資料庫（有獨立測試）
 - nightly_usage()：從庫存異動紀錄撈出每個原料每個營業夜的淨用量
 
-用量的資料來源是 stock_movements：USAGE_KINDS 裡各類型的數量加總後取負號
-（營業扣除是負數、取消加回是正數，相加就是淨用量）。之後開始記「非營業使用」
-（non_sale_use，同樣記成負數）時，只要把它加進 USAGE_KINDS 就會一起算進去。
+每晚用量 = 營業扣除 − 取消加回 + 非營業使用（stock_movements 的數量加總後取負號）。
+進貨與盤點調整不算用量。
+
+「營業夜」是有營業扣料紀錄的營業日（凌晨 5 點換日）。營業扣除與取消加回依發生
+時間歸到營業夜；非營業使用依登記時選的用途歸類：
+  營業後社員用酒（after_service）→ 最近一次已經過去的營業夜（週一補登也算週五）
+  社課／其他時段使用（other）     → 下一個營業夜（下一晚還沒營業前，先不算進去；
+                                    學期最後一次營業後的社課會算進下學期第一晚）
 
 數量單位一律是原料自己的單位（酒類是 ml），最後才用「每瓶容量」換算成瓶。
 """
@@ -21,14 +26,16 @@ from sqlalchemy.engine import Connection
 # compute() 是純計算，測試要能在沒有資料庫的環境直接 import；
 # 用到資料庫的函式才在裡面載入營業日的 SQL。
 
-# 算進「用量」的庫存異動類型。非營業使用開始記錄後加上 "non_sale_use"
-USAGE_KINDS = ("sale_deduct", "cancel_return")
+# 決定「營業夜」的類型（有這兩種紀錄的營業日才算營業過）
+SALE_KINDS = ("sale_deduct", "cancel_return")
+# 算進「用量」的庫存異動類型
+USAGE_KINDS = SALE_KINDS + ("non_sale_use",)
 
-# 少於這麼多個營業夜就不算，顯示「資料不足」
-MIN_NIGHTS = 8
+# 預設少於這麼多個營業夜就不算，顯示「資料不足」（頁面上可以調）
+MIN_NIGHTS = 6
 
 DEFAULT_WINDOW = 12            # 預設看最近幾個營業夜
-DEFAULT_NIGHTS_PER_YEAR = 30   # 預設一年營業幾晚
+DEFAULT_NIGHTS_PER_YEAR = 16   # 預設一年營業幾晚
 DEFAULT_HOLDING_RATE = 20.0    # 年持有成本率（%）
 DEFAULT_LEAD_TIME = 1          # 前置時間（營業夜）
 DEFAULT_SERVICE_LEVEL = 95     # 服務水準（%）
@@ -64,7 +71,8 @@ def mean_and_std(values: list[float]) -> tuple[float, float]:
 
 
 def compute(nightly: list[float], current_stock: float, params: Params,
-            nights_per_year: float = DEFAULT_NIGHTS_PER_YEAR) -> dict:
+            nights_per_year: float = DEFAULT_NIGHTS_PER_YEAR,
+            min_nights: int = MIN_NIGHTS) -> dict:
     """依每晚用量算補貨建議。
 
     nightly 是已經取好的最近 N 個營業夜用量（沒用到的那晚要放 0）。
@@ -79,7 +87,7 @@ def compute(nightly: list[float], current_stock: float, params: Params,
         "annual_demand": None, "eoq_bottles": None, "suggested_bottles": None,
         "missing": [],
     }
-    if len(nightly) < MIN_NIGHTS:
+    if len(nightly) < min_nights:
         result["status"] = STATUS_NO_DATA
         return result
 
@@ -128,10 +136,9 @@ def _sql():
 
 
 def logged_nights(conn: Connection, window: int) -> list:
-    """最近 window 個「有庫存異動紀錄的營業夜」，不含還在進行中的這一晚，新到舊。
+    """最近 window 個營業夜（有營業扣料紀錄的營業日），不含還在進行中的這一晚，新到舊。
 
-    營業夜以庫存異動發生的時間分（凌晨 5 點換日）。系統沒營業的日子沒有任何紀錄，
-    不會被當成用量 0 的一晚。
+    沒營業的日子（例如只有社課）不算一晚，不會被當成用量 0 的一晚。
     """
     bd, today = _sql()
     return conn.execute(
@@ -144,8 +151,32 @@ def logged_nights(conn: Connection, window: int) -> list:
             LIMIT :window
             """
         ),
-        {"kinds": list(USAGE_KINDS), "window": window},
+        {"kinds": list(SALE_KINDS), "window": window},
     ).scalars().all()
+
+
+def _moves_cte(conn: Connection) -> str:
+    """每一筆用量紀錄歸到哪一個營業夜（night 可能是 NULL：社課之後還沒有下一晚）。"""
+    from backend.database import _column_exists
+
+    bd, _ = _sql()
+    purpose = "m.purpose" if _column_exists(conn, "stock_movements", "purpose") else "NULL"
+    return f"""
+        WITH all_nights AS (
+            SELECT DISTINCT {bd} AS n FROM stock_movements m WHERE m.kind = ANY(:sale)
+        ),
+        moves AS (
+            SELECT m.ingredient_id, {bd} AS night, m.quantity
+            FROM stock_movements m WHERE m.kind = ANY(:sale)
+            UNION ALL
+            SELECT m.ingredient_id,
+                   CASE WHEN {purpose} = 'after_service'
+                        THEN (SELECT MAX(n) FROM all_nights WHERE n <= {bd})
+                        ELSE (SELECT MIN(n) FROM all_nights WHERE n >= {bd}) END,
+                   m.quantity
+            FROM stock_movements m WHERE m.kind = 'non_sale_use'
+        )
+    """
 
 
 def nightly_usage(conn: Connection, window: int) -> dict[int, list[float]]:
@@ -158,28 +189,23 @@ def nightly_usage(conn: Connection, window: int) -> dict[int, list[float]]:
     nights = logged_nights(conn, window)
     if not nights:
         return {}
-    bd, _ = _sql()
+    cte = _moves_cte(conn)
+    params = {"sale": list(SALE_KINDS), "nights": list(nights)}
     rows = conn.execute(
-        text(
-            f"""
-            SELECT m.ingredient_id, {bd} AS night, -SUM(m.quantity) AS used
-            FROM stock_movements m
-            WHERE m.kind = ANY(:kinds) AND {bd} = ANY(:nights)
-            GROUP BY m.ingredient_id, night
-            """
-        ),
-        {"kinds": list(USAGE_KINDS), "nights": list(nights)},
+        text(cte + """
+            SELECT ingredient_id, night, -SUM(quantity) AS used
+            FROM moves WHERE night = ANY(:nights)
+            GROUP BY ingredient_id, night
+        """),
+        params,
     ).fetchall()
     first_seen = dict(
         conn.execute(
-            text(
-                f"""
-                SELECT m.ingredient_id, MIN({bd})
-                FROM stock_movements m WHERE m.kind = ANY(:kinds)
-                GROUP BY m.ingredient_id
-                """
-            ),
-            {"kinds": list(USAGE_KINDS)},
+            text(cte + """
+                SELECT ingredient_id, MIN(night) FROM moves
+                WHERE night IS NOT NULL GROUP BY ingredient_id
+            """),
+            params,
         ).fetchall()
     )
     used: dict[int, dict] = {}
@@ -193,7 +219,8 @@ def nightly_usage(conn: Connection, window: int) -> dict[int, list[float]]:
 
 
 def suggestions(conn: Connection, window: int = DEFAULT_WINDOW,
-                nights_per_year: float = DEFAULT_NIGHTS_PER_YEAR) -> list[dict]:
+                nights_per_year: float = DEFAULT_NIGHTS_PER_YEAR,
+                min_nights: int = MIN_NIGHTS) -> list[dict]:
     """後台「補貨建議」每個原料一列。無限制供應的原料不扣庫存、沒有用量，不列。"""
     usage = nightly_usage(conn, window)
     rows = conn.execute(
@@ -211,11 +238,11 @@ def suggestions(conn: Connection, window: int = DEFAULT_WINDOW,
             lead_time=ing["lead_time_nights"], service_level=ing["service_level"],
         )
         calc = compute(usage.get(ing["id"], []), ing["current_stock"], params,
-                       nights_per_year)
+                       nights_per_year, min_nights)
         bottles = (ing["current_stock"] / ing["bottle_ml"]) if ing["bottle_ml"] else None
         out.append({
             "ingredient_id": ing["id"], "name": ing["name"], "unit": ing["unit"],
             "current_stock": ing["current_stock"], "current_bottles": bottles,
-            "min_nights": MIN_NIGHTS, **calc,
+            "min_nights": min_nights, **calc,
         })
     return out

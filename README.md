@@ -28,6 +28,7 @@ backend/
   summary.py       # 每日結算：彙總寫進 daily_summary，原始訂單存 historical_orders
   revenue.py       # 營業額：後台「今日營業額」與每日結算共用的算法
   reorder.py       # 補貨計算：每晚用量、安全庫存、補貨點、EOQ
+  stock_moves.py   # 非營業使用／進貨／盤點調整（庫存異動登錄與原料編輯共用的唯一入口）
   purge.py         # 刪除一批訂單（可選加回庫存）；後台刪除營業日與 cleanup 腳本共用
   day_delete.py    # 後台「刪除營業日」：預覽、檢查、刪除、刪除紀錄
   delays.py        # 延後出酒，以及扣掉延後之後的逾時計時基準
@@ -45,6 +46,7 @@ backend/
     substitutes.py # 換酒：可替換群組管理、各飲品可換的選項
     reorder.py     # 補貨建議 API（唯讀）
     staff.py       # 工作人員名單 API
+    stock_movements.py # 庫存異動登錄 API
 frontend/
   index.html       # 角色選擇首頁
   waiter.html      # 服務生：待送達佇列（置頂）、購物車式點餐、標記付款、修改／取消
@@ -220,7 +222,7 @@ ml 只是估值。這種列在 `MENU` 裡用 `est("1 吧匙")` 標記，會寫�
 | ingredients | id, name, unit, current_stock, reorder_point, is_unlimited, substitute_group_id |
 | substitute_groups | id, name（換酒的可替換群組） |
 | order_item_substitutions | order_item_id, from/to_ingredient_id, from_name, to_name, quantity, unit（每杯換了什麼，名稱是快照） |
-| stock_movements | ingredient_id, ingredient_name, unit, quantity（正加負減）, kind, group_id, order_item_id, note, created_at（庫存異動紀錄） |
+| stock_movements | ingredient_id, ingredient_name, unit, quantity（正加負減）, kind, group_id, order_item_id, note, created_at, purpose（庫存異動紀錄） |
 | recipes | drink_id, ingredient_id, quantity_needed |
 | daily_summary | business_date, total_orders, drinks_sold, avg_prep_minutes, max_wait_minutes, overdue_orders, edit_rate, unpaid_orders, top_drinks |
 | historical_orders | business_date, order_id, table_number, items, item_count, quantity, status, placed_at, started_at, completed_at, delivered_at, payment_status, payment_completed_at, is_modified, modify_count |
@@ -434,14 +436,33 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 
 ### 庫存異動紀錄
 
-每一次扣料、退料都會在 `stock_movements` 記一筆：原料、數量（負數扣、正數加回）、
-類型、關聯的訂單（`group_id`）與杯（`order_item_id`）、時間。類型目前用到兩種：
+每一次庫存數字的變動都會在 `stock_movements` 記一筆：原料、數量（負數扣、正數加）、
+類型、關聯的訂單（`group_id`）與杯（`order_item_id`）、時間、備註：
 
-| kind | 意思 |
-|---|---|
-| `sale_deduct` | 營業扣除（下單、修改訂單後重扣） |
-| `cancel_return` | 取消加回（取消訂單、單杯取消、修改訂單前先退回舊品項） |
-| `non_sale_use` / `purchase` / `stock_adjust` | 非營業使用／進貨／盤點調整，先保留，還沒有畫面會寫入 |
+| kind | 意思 | 誰寫的 |
+|---|---|---|
+| `sale_deduct` | 營業扣除（下單、修改訂單後重扣） | 下單時自動 |
+| `cancel_return` | 取消加回（取消訂單、單杯取消、修改訂單前先退回舊品項） | 取消／修改時自動 |
+| `non_sale_use` | 非營業使用（`purpose`：`after_service` 營業後社員用酒／`other` 社課／其他時段使用） | 後台登記 |
+| `purchase` | 進貨 | 後台登記 |
+| `stock_adjust` | 盤點調整（記的是「盤點數字 − 原本庫存」的差額，沒差也記一筆 0） | 後台登記 |
+
+#### 後台登記：非營業使用、進貨、盤點調整
+
+後台最上方的「庫存異動登錄」：選原料 → 選類型 → 輸入數量 → 備註（選填）→ 送出，
+按鈕做大，收店後、社課後用手機登記也好按。
+
+- **非營業使用**：輸入用掉多少，庫存扣掉這個量。一定要選用途（不預設）：
+  「營業後社員用酒」或「社課／其他時段使用」。系統還沒有任何營業夜時不能選前者。
+  用量超過目前庫存會擋下，請先用盤點調整修正。
+- **進貨**：輸入買了多少（原料的單位；有填每瓶容量的可以選「瓶」），庫存加上這個量。
+- **盤點調整**：輸入盤點後的實際數量，系統算出差額並記錄。
+
+原料管理的「編輯」也可以直接改庫存數字，但改了就一定要選原因（不預設，沒選不能存），
+非營業使用還要選用途。兩個入口在後端都呼叫 `backend/stock_moves.py` 的同一個函式，
+規則與寫進異動紀錄的內容完全一樣。改版前沒有紀錄、也沒有畫面在用的
+`PATCH /api/ingredients/{id}/stock` 已經拿掉，現在改庫存一定會留下紀錄。
+（新增原料時填的初始庫存不算異動，不記。）
 
 **取消和修改時，加回的量照這張表記下的實際扣除量**，不拿現在的配方重算：
 下單後改了配方、或這杯換過酒，加回的都是當初真正扣掉的那支、那個量。
@@ -460,15 +481,23 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 後台「補貨建議」區塊每個原料一列，算出安全庫存、補貨點與建議一次買幾瓶。
 目前是骨架：要累積夠多個營業夜的紀錄才會真正有用。
 
-**用量的來源**：庫存異動紀錄（`stock_movements`）中「營業扣除」與「取消加回」
-的淨額，依營業夜（凌晨 5 點換日，以異動發生的時間分）加總。之後開始記「非營業使用」
-時，把 `non_sale_use` 加進 `backend/reorder.py` 的 `USAGE_KINDS` 就會一起算進去；
-在那之前試酒、員工飲用、打翻都沒算到，數字會偏低。
+**每晚用量 = 營業扣除 − 取消加回 + 非營業使用**（庫存異動紀錄 `stock_movements`），
+進貨與盤點調整不算用量。「營業夜」是有營業扣料紀錄的營業日（凌晨 5 點換日）。
 
-- 只看有營業紀錄的晚上；沒開店的日子不算成用量 0 的一晚。
+- 營業扣除、取消加回依發生時間歸到營業夜。
+- 非營業使用依登記時選的用途歸類：
+  - **營業後社員用酒**：算進最近一次已經過去的營業夜。週五營業後的用酒，
+    不論週六凌晨登記，還是週一、週二才補登，都算在那個週五。
+  - **社課／其他時段使用**：算進**下一個營業夜**（兩次營業之間的社課算進下一次營業）。
+    下一晚還沒營業之前先不算進去。
+  - ⚠ **學期最後一次營業之後的非營業使用**（例如寒假前的社課），會算進**下學期第一個營業夜**，
+    讓那一晚的用量看起來偏高。
+- 沒在「庫存異動登錄」登記的非營業用量（試酒、打翻沒登記）算不到，數字會偏低。
+- 只看有營業紀錄的晚上；沒開店的日子（例如只有社課）不算成用量 0 的一晚。
 - 每個原料從它**第一次出現用量的那晚**才開始算，之後沒用到的晚上記 0
   （後來才加的牌子不會被之前的晚上拉低平均）。
-- 少於 8 晚顯示「資料不足（已累積 X 晚，需 8 晚）」。
+- 少於 6 晚（預設，頁面上「至少幾晚才計算」可以調）顯示「資料不足（已累積 X 晚，需 6 晚）」。
+- 建議每次營業前兩三天查看一次。
 - 無限制供應的原料不扣庫存，不列在補貨建議裡。
 
 **公式**（數量單位同原料，酒類是 ml）：d、σ 是最近 N 晚（預設 12，頁面可調）每晚用量的
@@ -478,14 +507,14 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 |---|---|
 | 安全庫存 SS | z × σ × √L |
 | 補貨點 ROP | d × L + SS（目前庫存 ≤ ROP 就標「建議補貨」） |
-| 年需求 D | d × 每年營業夜數（預設 30，頁面可調） |
+| 年需求 D | d × 每年營業夜數（預設 16，頁面可調） |
 | 每瓶每年持有成本 H | 每瓶單價 × 年持有成本率 |
 | 經濟訂購量 EOQ | √(2 × D_瓶 × 每次訂購成本 ÷ H)，D_瓶 = D ÷ 每瓶容量 |
 | 建議一次買幾瓶 | EOQ 無條件進位，至少 1 瓶 |
 
 **要先填哪些參數**（後台 → 原料管理 → 該原料「編輯」，原料列下方的「補貨計算參數」）：
 
-- 什麼都不填：累積滿 8 晚後就會顯示每晚用量、安全庫存、補貨點、是否該補貨
+- 什麼都不填：累積滿 6 晚後就會顯示每晚用量、安全庫存、補貨點、是否該補貨
   （持有成本率 20%、前置時間 1 晚、服務水準 95% 都有預設值）。
 - 要看「建議一次買幾瓶」：再填**每瓶容量、每瓶單價、每次訂購成本**三項，
   缺任何一項那欄就顯示「缺少參數」。

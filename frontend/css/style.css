@@ -757,6 +757,51 @@ form input, form select,
   font-size: .78rem; padding: .35rem .5rem; border-top: 1px solid var(--border);
 }
 .unlimited-check { margin-top: .3rem; font-size: .78rem; }
+/* ---------- 庫存異動登錄（收店後用手機登記，按鈕做大） ---------- */
+.movement-form { display: grid; gap: .8rem; max-width: 36rem; }
+.mv-field { display: grid; gap: .3rem; margin: 0; font-size: .9rem; color: var(--muted); }
+.mv-field select, .mv-field input {
+  width: 100%; height: 2.9rem; margin: 0; padding: 0 .6rem;
+  border: 1px solid var(--border); border-radius: 8px;
+  font-size: 1rem; color: var(--text); background: var(--panel);
+}
+.mv-amount-row { display: flex; gap: .5rem; }
+.mv-amount-row input { flex: 1 1 auto; min-width: 0; }
+.mv-amount-row select { flex: 0 0 auto; width: auto; max-width: 55%; }
+.mv-choice { border: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+.mv-choice[hidden] { display: none; }
+.mv-choice legend { font-size: .9rem; color: var(--muted); margin-bottom: .3rem; }
+.mv-choice label { flex: 1 1 8rem; margin: 0; position: relative; }
+/* 單選鈕藏起來（仍可用鍵盤），整塊大按鈕可以點 */
+.mv-choice input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.mv-choice span {
+  display: flex; align-items: center; justify-content: center; min-height: 2.9rem;
+  padding: .4rem .6rem; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel); color: var(--text); font-size: .98rem; text-align: center;
+  cursor: pointer;
+}
+.mv-choice input:checked + span {
+  background: var(--primary-fill); color: var(--on-fill); border-color: var(--primary-fill);
+  font-weight: 700;
+}
+.mv-choice input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 2px; }
+.mv-preview { font-size: .95rem; font-weight: 600; min-height: 1.2em; }
+.mv-error { color: var(--danger); font-size: .88rem; min-height: 1em; }
+.mv-submit { height: 3rem; font-size: 1.05rem; }
+.mv-recent { list-style: none; }
+.mv-recent li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem;
+  padding: .45rem 0; border-bottom: 1px solid var(--border); font-size: .88rem;
+}
+.mv-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.mv-qty { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
+.mv-recent small { color: var(--muted); }
+.mv-note { flex: 0 0 100%; }
+.badge-move { background: var(--badge-slate); color: var(--text); }
+/* 原料編輯：改了庫存才出現的原因、用途 */
+td .stock-reason { display: block; width: 100%; margin-top: .3rem; font-size: .8rem; }
+td .stock-reason[hidden] { display: none; }
+
 /* ---------- 補貨建議 ---------- */
 .reorder-intro, .reorder-foot { font-size: .85rem; color: var(--muted); line-height: 1.55; }
 .reorder-foot { margin-top: .75rem; }
