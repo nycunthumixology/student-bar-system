@@ -43,9 +43,9 @@ class IngredientBase(BaseModel):
     name: str
     unit: str
     current_stock: float = 0
-    reorder_point: float = 0
+    # 手動補貨點已經不用了：補貨點一律由補貨建議自動計算。資料庫的 reorder_point 欄位保留不刪
     # 當天現買、不會缺貨的原料：不扣庫存、不擋下單、不進補貨警示。
-    # current_stock / reorder_point 的數字仍然保留，取消勾選後可以接回去
+    # current_stock 的數字仍然保留，取消勾選後可以接回去
     is_unlimited: bool = False
 
 
@@ -64,7 +64,6 @@ class IngredientUpdate(BaseModel):
     name: Optional[str] = None
     unit: Optional[str] = None
     current_stock: Optional[float] = None
-    reorder_point: Optional[float] = None
     is_unlimited: Optional[bool] = None
     # 明確送 null 代表「移出群組」；沒送這個欄位就不動
     substitute_group_id: Optional[int] = None

@@ -31,13 +31,14 @@ DEFAULT_OUT_DIR = "exports"
 
 # 欄位以 backend/schema.sql 的實際欄位為準，沒有的欄位就不會出現在這裡：
 # ingredients 沒有「類別」，也沒有「是否啟用」——後者是 drinks.is_available。
+# 手動補貨點（reorder_point）已經不用了，補貨點改由後台「補貨建議」自動計算，不匯出
 _INGREDIENTS = """
-    SELECT id, name, unit, current_stock, reorder_point, is_unlimited
+    SELECT id, name, unit, current_stock, is_unlimited
     FROM ingredients
     ORDER BY name
 """
 _INGREDIENTS_HEADER = [
-    "原料id", "原料名稱", "單位", "目前庫存", "補貨點", "無限制供應",
+    "原料id", "原料名稱", "單位", "目前庫存", "無限制供應",
 ]
 
 # LEFT JOIN：沒有酒譜的飲品也要出現，原料相關欄位留空

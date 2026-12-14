@@ -222,4 +222,4 @@ def test_reorder_before_migration(ledger):
     assert client.patch(f"/api/ingredients/{gin}",
                         json={"bottle_ml": 700}).status_code == 503
     assert client.patch(f"/api/ingredients/{gin}",
-                        json={"reorder_point": 10}).status_code == 200   # 其他欄位照常
+                        json={"name": "琴酒"}).status_code == 200   # 其他欄位照常

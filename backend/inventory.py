@@ -1,4 +1,9 @@
-"""配方庫存連動：下單扣料、取消退料、補貨點警示。"""
+"""配方庫存連動：下單扣料、取消退料、補貨點警示。
+
+補貨點只有一種：補貨建議自動算出來的（backend/reorder.py）。原料表上手動填的
+reorder_point 欄位保留在資料庫裡，但已經不再使用。
+低於補貨點只會警示，不會擋訂單；只有庫存不夠做這杯酒譜時才拒收（deduct_item）。
+"""
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -12,7 +17,7 @@ from backend.database import rows_to_dicts
 _RECIPE_SQL = text(
     """
     SELECT r.ingredient_id, r.quantity_needed,
-           i.name, i.unit, i.current_stock, i.reorder_point
+           i.name, i.unit, i.current_stock
     FROM recipes r
     JOIN ingredients i ON i.id = r.ingredient_id
     WHERE r.drink_id = :drink_id AND NOT i.is_unlimited
@@ -190,17 +195,34 @@ def restore_item(db: Connection, item: dict, *, group_id: int, ledger: bool,
     return [row.ingredient_id for row in rows]
 
 
+def stock_alerts(db: Connection) -> dict:
+    """庫存警示：目前庫存 ≤ 補貨建議自動算出的補貨點的原料。
+
+    用補貨建議的預設設定（最近 12 晚、資料不足門檻 6 晚、一年 16 晚）。
+    不警示的：無限制供應（補貨建議本來就不列）、資料不足或沒有補貨點的原料。
+    回傳 {"alerts": [{ingredient_id, name, unit, current_stock, reorder_point}],
+          "no_data": 因資料不足不會警示的原料數, "ready": 資料庫有沒有補貨計算需要的欄位}
+    """
+    from backend import reorder
+    from backend.database import reorder_ready, stock_ledger_ready
+
+    if not (stock_ledger_ready(db) and reorder_ready(db)):
+        return {"alerts": [], "no_data": 0, "ready": False}
+    rows = reorder.suggestions(db)
+    return {
+        "alerts": [
+            {k: r[k] for k in ("ingredient_id", "name", "unit", "current_stock",
+                               "reorder_point")}
+            for r in rows if r["should_reorder"]
+        ],
+        "no_data": sum(1 for r in rows if r["reorder_point"] is None),
+        "ready": True,
+    }
+
+
 def low_stock(db: Connection) -> list[dict]:
-    """低於補貨點的原料列表。無限制供應的不列入。"""
-    return rows_to_dicts(
-        db.execute(
-            text(
-                "SELECT * FROM ingredients "
-                "WHERE NOT is_unlimited AND current_stock < reorder_point "
-                "ORDER BY name"
-            )
-        )
-    )
+    """低於（含等於）自動補貨點的原料列表。"""
+    return stock_alerts(db)["alerts"]
 
 
 async def broadcast_stock_events(db: Connection, manager, affected: list[int]):

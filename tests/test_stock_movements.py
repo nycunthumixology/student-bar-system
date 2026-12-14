@@ -176,11 +176,11 @@ def test_edit_stock_requires_reason_and_uses_same_rules(ings):
                                    ("purchase", 700, None, None),
                                    ("stock_adjust", -49.5, None, "月底盤點")]
     # 沒改到庫存數字：不用選原因，也不記
-    r = client.patch(url, json={"name": "琴酒", "current_stock": 1550.5, "reorder_point": 300})
+    r = client.patch(url, json={"name": "琴酒", "current_stock": 1550.5, "bottle_ml": 750})
     assert r.status_code == 200 and len(_moves(engine, gin)) == 3
     # 原因不合規則時，同一次送的其他欄位也不會存
-    client.patch(url, json={"current_stock": 10, "reorder_point": 999})
-    assert _scalar(engine, "SELECT reorder_point FROM ingredients WHERE id = :i", i=gin) == 300
+    client.patch(url, json={"current_stock": 10, "bottle_ml": 999})
+    assert _scalar(engine, "SELECT bottle_ml FROM ingredients WHERE id = :i", i=gin) == 750
 
 
 # ---------------------------------------------------------------------------

@@ -324,8 +324,9 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // 一般顯示模式的原料列。
-  // 無限制供應的原料不扣庫存，庫存與補貨點的數字就沒有意義，顯示「—」
+  // 無限制供應的原料不扣庫存，庫存數字就沒有意義，顯示「—」
   // （資料庫裡的數字還在，取消勾選後會回來）
+  // 補貨點只有補貨建議自動算的那一種，低於補貨點的列用 markLowRows() 標色
   function stockRow(i) {
     if (i.is_unlimited) {
       return `
@@ -333,7 +334,6 @@ document.addEventListener("DOMContentLoaded", () => {
         <td>${escapeHtml(i.name)} <span class="badge badge-unlimited">無限制</span>${groupBadge(i)}</td>
         <td class="stock-na">—</td>
         <td>${escapeHtml(i.unit)}</td>
-        <td class="stock-na">—</td>
         <td class="stock-actions">
           <button class="btn btn-small btn-ghost" data-edit-stock="${i.id}">編輯</button>
           <button class="btn btn-small btn-danger" data-delete-stock="${i.id}"
@@ -342,11 +342,10 @@ document.addEventListener("DOMContentLoaded", () => {
       </tr>`;
     }
     return `
-      <tr class="${i.current_stock < i.reorder_point ? "row-low" : ""}">
+      <tr data-ingredient="${i.id}">
         <td>${escapeHtml(i.name)}${groupBadge(i)}</td>
         <td>${fmtQty(i.current_stock)}</td>
         <td>${escapeHtml(i.unit)}</td>
-        <td>${fmtQty(i.reorder_point)}</td>
         <td class="stock-actions">
           <button class="btn btn-small btn-ghost" data-edit-stock="${i.id}">編輯</button>
           <button class="btn btn-small btn-danger" data-delete-stock="${i.id}"
@@ -355,8 +354,8 @@ document.addEventListener("DOMContentLoaded", () => {
       </tr>`;
   }
 
-  // 編輯模式：四個欄位都可以改，另外加「無限制供應」核取方塊。
-  // 勾選時停用庫存／補貨點輸入框，但值留著不清空，取消勾選就接回原本的數字。
+  // 編輯模式：名稱、庫存、單位都可以改，另外加「無限制供應」核取方塊。
+  // 勾選時停用庫存輸入框，但值留著不清空，取消勾選就接回原本的數字。
   function stockEditRow(i) {
     const off = i.is_unlimited ? "disabled" : "";
     return `
@@ -387,8 +386,6 @@ document.addEventListener("DOMContentLoaded", () => {
               <option value="other">社課／其他時段使用</option>
             </select></td>
         <td><input type="text" value="${escapeHtml(i.unit)}" data-field="unit" class="stock-input unit-input"></td>
-        <td><input type="number" step="0.01" min="0" value="${i.reorder_point}"
-                   data-field="reorder" class="stock-input" ${off}></td>
         <td class="stock-actions">
           <button class="btn btn-small btn-primary" data-save-stock="${i.id}">儲存</button>
           <button class="btn btn-small btn-ghost" data-cancel-stock="1">取消</button>
@@ -454,9 +451,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const box = e.target.closest('[data-field="unlimited"]');
     if (!box) return;
     const tr = box.closest("tr");
-    ["stock", "reorder"].forEach((f) => {
-      tr.querySelector(`[data-field="${f}"]`).disabled = box.checked;
-    });
+    tr.querySelector('[data-field="stock"]').disabled = box.checked;
     if (!box.checked) {
       alert("無限制期間沒有記錄扣庫存，請重新盤點");
     }
@@ -477,29 +472,19 @@ document.addEventListener("DOMContentLoaded", () => {
     renderGroups();
     renderMovementIngredients(ingredients);
 
-    const low = ingredients.filter((i) => i.current_stock < i.reorder_point);
-    alertList.innerHTML = low.length
-      ? low
-          .map(
-            (i) => `
-            <li class="low-stock">⚠️ <strong>${escapeHtml(i.name)}</strong>
-              剩 ${fmtQty(i.current_stock)} ${escapeHtml(i.unit)}（補貨點 ${fmtQty(i.reorder_point)}）</li>`
-          )
-          .join("")
-      : '<li class="placeholder">庫存充足 ✓</li>';
-
     // 無限制供應的集中放列表下方，不要和要盯庫存的原料混在一起
     const limited = ingredients.filter((i) => !i.is_unlimited);
     const unlimited = ingredients.filter((i) => i.is_unlimited);
     const group = (label) =>
-      `<tr class="stock-group"><td colspan="5">${label}</td></tr>`;
+      `<tr class="stock-group"><td colspan="4">${label}</td></tr>`;
     stockBody.innerHTML = ingredients.length
       ? limited.map(stockRow).join("") +
         (unlimited.length
           ? group(`無限制供應（${unlimited.length} 項，不扣庫存、不進警示）`) +
             unlimited.map(stockRow).join("")
           : "")
-      : '<tr><td colspan="5" class="placeholder">尚無資料</td></tr>';
+      : '<tr><td colspan="4" class="placeholder">尚無資料</td></tr>';
+    markLowRows();
   }
 
   // 原料列的編輯／儲存／取消／刪除（事件委派）
@@ -525,22 +510,19 @@ document.addEventListener("DOMContentLoaded", () => {
         const value = (f) => tr.querySelector(`[data-field="${f}"]`).value;
         const unlimited = tr.querySelector('[data-field="unlimited"]').checked;
         const stock = Number(value("stock"));
-        const reorder = Number(value("reorder"));
         if (!value("name").trim() || !value("unit").trim()) {
           alert("名稱與單位不可空白");
           return;
         }
-        // 無限制供應時這兩個數字用不到（但仍照原值存回去，取消勾選才接得回來）
-        if (!unlimited &&
-            (!Number.isFinite(stock) || !Number.isFinite(reorder) || stock < 0 || reorder < 0)) {
-          alert("庫存與補貨點必須是 0 或正數");
+        // 無限制供應時庫存用不到（但仍照原值存回去，取消勾選才接得回來）
+        if (!unlimited && (!Number.isFinite(stock) || stock < 0)) {
+          alert("庫存必須是 0 或正數");
           return;
         }
         const payload = {
           name: value("name").trim(),
           unit: value("unit").trim(),
           current_stock: stock,
-          reorder_point: reorder,
           is_unlimited: unlimited,
         };
         // 改了庫存數字：一定要選原因，和「庫存異動登錄」寫進同一份異動紀錄
@@ -585,9 +567,8 @@ document.addEventListener("DOMContentLoaded", () => {
       await apiSend("POST", "/ingredients", {
         name: document.getElementById("new-ingredient-name").value.trim(),
         unit: document.getElementById("new-ingredient-unit").value.trim(),
-        // 庫存與補貨點可以留白顯示灰字提示；留白時 Number("") 是 0，等於填 0
+        // 庫存可以留白顯示灰字提示；留白時 Number("") 是 0，等於填 0
         current_stock: Number(document.getElementById("new-ingredient-stock").value),
-        reorder_point: Number(document.getElementById("new-ingredient-reorder").value),
         is_unlimited: document.getElementById("new-ingredient-unlimited").checked,
         // 沒選群組就不帶這個欄位（還沒升級的資料庫也能照常新增原料）
         ...(subReady && newIngredientGroup.value
@@ -747,9 +728,47 @@ document.addEventListener("DOMContentLoaded", () => {
       </tr>`;
   }
 
+  // ---------------- 庫存警示 ----------------
+  // 補貨點只有一種：補貨建議自動算出來的。目前庫存 ≤ 補貨點就列出來，
+  // 只是提醒，不會擋訂單（庫存不夠做這杯酒譜時才會被拒收）。
+  // 資料不足、沒有補貨點的原料不警示，下方用一行字說明有幾個。
+  // 跟著補貨建議目前的設定（最近幾晚、至少幾晚）算，兩個區塊的數字一致
+  const alertNote = document.getElementById("stock-alert-note");
+  let lowIds = new Set();
+
+  function markLowRows() {
+    stockBody.querySelectorAll("tr[data-ingredient]").forEach((tr) => {
+      tr.classList.toggle("row-low", lowIds.has(Number(tr.dataset.ingredient)));
+    });
+  }
+
+  function renderStockAlerts(d) {
+    if (!d.ready) {
+      lowIds = new Set();
+      alertList.innerHTML = '<li class="placeholder">補貨建議還沒啟用，暫時沒有庫存警示</li>';
+      alertNote.textContent = "";
+      markLowRows();
+      return;
+    }
+    const low = d.rows.filter((r) => r.should_reorder);
+    lowIds = new Set(low.map((r) => r.ingredient_id));
+    alertList.innerHTML = low.length
+      ? low.map((r) => `
+          <li class="low-stock">⚠️ <strong>${escapeHtml(r.name)}</strong>
+            剩 ${fmtQty(r.current_stock)} ${escapeHtml(r.unit)}（補貨點 ${
+              fmtQty(Math.round(r.reorder_point * 10) / 10)} ${escapeHtml(r.unit)}）</li>`).join("")
+      : '<li class="placeholder">庫存充足 ✓</li>';
+    const noData = d.rows.filter((r) => r.reorder_point == null).length;
+    alertNote.textContent = noData
+      ? `另有 ${noData} 個原料資料不足（累積不到 ${d.min_nights} 個營業夜），還算不出補貨點，不會出現在庫存警示。`
+      : "";
+    markLowRows();
+  }
+
   function renderReorder() {
     if (!reorderData) return;
     const d = reorderData;
+    renderStockAlerts(d);
     if (!d.ready) {
       reorderIntro.textContent = "資料庫還沒升級，補貨建議尚未啟用（請執行 python init_db.py）。";
       reorderBody.innerHTML = "";

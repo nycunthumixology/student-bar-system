@@ -92,17 +92,19 @@
     <!-- 庫存警示 -->
     <section class="panel">
       <h2>庫存警示</h2>
+      <!-- 目前庫存 ≤ 下方「補貨建議」自動算出的補貨點就列在這裡（只警示，不擋訂單） -->
       <ul id="stock-alerts" class="alert-list">
-        <li class="placeholder">尚無警示</li>
+        <li class="placeholder">載入中…</li>
       </ul>
+      <p id="stock-alert-note" class="stock-alert-note"></p>
       <h2>原料管理</h2>
       <div class="table-scroll">
         <table class="stock-table">
           <thead>
-            <tr><th>原料</th><th>庫存</th><th>單位</th><th>補貨點</th><th></th></tr>
+            <tr><th>原料</th><th>庫存</th><th>單位</th><th></th></tr>
           </thead>
           <tbody id="stock-table-body">
-            <tr><td colspan="5" class="placeholder">尚無資料</td></tr>
+            <tr><td colspan="4" class="placeholder">尚無資料</td></tr>
           </tbody>
         </table>
       </div>
@@ -110,7 +112,6 @@
         <input type="text" id="new-ingredient-name" placeholder="原料名稱" required>
         <input type="text" id="new-ingredient-unit" placeholder="單位" required>
         <input type="number" id="new-ingredient-stock" placeholder="庫存" step="0.01" min="0">
-        <input type="number" id="new-ingredient-reorder" placeholder="補貨點" step="0.01" min="0">
         <label class="inline-check" title="當天現買、不會缺貨的原料：不扣庫存、不進補貨警示">
           <input type="checkbox" id="new-ingredient-unlimited"> 無限制供應
         </label>

@@ -802,6 +802,10 @@ form input, form select,
 td .stock-reason { display: block; width: 100%; margin-top: .3rem; font-size: .8rem; }
 td .stock-reason[hidden] { display: none; }
 
+/* 庫存警示下方：資料不足、不會警示的原料數 */
+.stock-alert-note { font-size: .82rem; color: var(--muted); line-height: 1.5; margin-top: .4rem; }
+.stock-alert-note:empty { display: none; }
+
 /* ---------- 補貨建議 ---------- */
 .reorder-intro, .reorder-foot { font-size: .85rem; color: var(--muted); line-height: 1.55; }
 .reorder-foot { margin-top: .75rem; }

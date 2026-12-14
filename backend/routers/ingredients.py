@@ -79,8 +79,9 @@ def list_ingredients(db: Connection = Depends(get_db)):
 
 @router.get("/alerts")
 def list_alerts(db: Connection = Depends(get_db)):
-    """低於補貨點（reorder point）的原料列表。"""
-    return inventory.low_stock(db)
+    """庫存警示：目前庫存 ≤ 補貨建議自動算出的補貨點的原料，
+    以及因資料不足而不會警示的原料數。"""
+    return inventory.stock_alerts(db)
 
 
 @router.get("/{ingredient_id}")
@@ -94,13 +95,12 @@ async def create_ingredient(
 ):
     if not payload.name.strip() or not payload.unit.strip():
         raise HTTPException(status_code=400, detail="名稱與單位不可空白")
-    if payload.current_stock < 0 or payload.reorder_point < 0:
-        raise HTTPException(status_code=400, detail="庫存與補貨點不可為負數")
+    if payload.current_stock < 0:
+        raise HTTPException(status_code=400, detail="庫存不可為負數")
     values = {
         "name": payload.name.strip(),
         "unit": payload.unit.strip(),
         "current_stock": payload.current_stock,
-        "reorder_point": payload.reorder_point,
         "is_unlimited": payload.is_unlimited,
     }
     # 有選群組才寫這個欄位，還沒跑 migration 的資料庫照常可以新增原料
@@ -139,9 +139,8 @@ async def update_ingredient(
     note = fields.pop("stock_note", None)
     if not fields:
         raise HTTPException(status_code=400, detail="沒有要更新的欄位")
-    for name in ("current_stock", "reorder_point"):
-        if fields.get(name) is not None and fields[name] < 0:
-            raise HTTPException(status_code=400, detail="庫存與補貨點不可為負數")
+    if fields.get("current_stock") is not None and fields["current_stock"] < 0:
+        raise HTTPException(status_code=400, detail="庫存不可為負數")
     for name in ("name", "unit"):
         if name in fields:
             if not fields[name].strip():

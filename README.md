@@ -219,7 +219,7 @@ ml 只是估值。這種列在 `MENU` 裡用 `est("1 吧匙")` 標記，會寫�
 | 資料表 | 欄位 |
 |---|---|
 | drinks | id, name, category, is_available |
-| ingredients | id, name, unit, current_stock, reorder_point, is_unlimited, substitute_group_id |
+| ingredients | id, name, unit, current_stock, reorder_point（手動補貨點，已停用、保留不刪）, is_unlimited, substitute_group_id |
 | substitute_groups | id, name（換酒的可替換群組） |
 | order_item_substitutions | order_item_id, from/to_ingredient_id, from_name, to_name, quantity, unit（每杯換了什麼，名稱是快照） |
 | stock_movements | ingredient_id, ingredient_name, unit, quantity（正加負減）, kind, group_id, order_item_id, note, created_at, purpose（庫存異動紀錄） |
@@ -387,13 +387,13 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 - 下單**不扣庫存**，也不會因為庫存不足擋下訂單
 - 不進庫存警示，不會讓任何飲品變成缺料
 - 配方照舊保留，`recipes` 的資料完全不動
-- 原料列表顯示「無限制」徽章，庫存與補貨點顯示「—」，並集中放在列表下方
+- 原料列表顯示「無限制」徽章，庫存顯示「—」，並集中放在列表下方
 
 實作上在 `inventory.py` 計算用量時（`usage_for`，以及舊訂單退料用的 `_RECIPE_SQL`）
 跳過 `is_unlimited` 的原料，扣料、退料、缺料檢查三件事一起生效；換酒換上的牌子
 如果是無限制供應，一樣不扣。
 
-`current_stock` / `reorder_point` 的數字**仍然留在資料庫裡**，編輯時只是把輸入框
+`current_stock` 的數字**仍然留在資料庫裡**，編輯時只是把輸入框
 停用。取消勾選就接回原本的值，並提示「無限制期間沒有記錄扣庫存，請重新盤點」
 ——那段期間的消耗沒有被記錄，數字一定是舊的。
 
@@ -522,6 +522,21 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 
 計算本身是 `backend/reorder.py` 的 `compute()`，純函式，`tests/test_reorder.py` 用固定的
 每晚用量驗算。
+
+### 庫存警示（只用自動補貨點）
+
+補貨點只有一種：上面補貨建議自動算出來的。原料管理已經沒有手動填的「補貨點」；
+資料庫的 `ingredients.reorder_point` 欄位保留不刪（不動既有資料），但不再讀取、顯示或匯出。
+
+- **目前庫存 ≤ 自動補貨點**：出現在後台「庫存警示」，原料管理該列標色；
+  庫存一有變動，後端推播的 `stock_alert` 也改用同一個判斷（`inventory.stock_alerts()`）。
+- **只警示，不擋訂單**。只有庫存不夠做這杯酒譜時才拒收（原本的規則，沒有改）。
+- **資料不足**（營業夜不夠、算不出補貨點）的原料不警示；庫存警示下方用一行字說明有幾個。
+- **無限制供應**的原料不警示、不擋單。
+- 後台畫面上的庫存警示跟著補貨建議目前的設定（最近幾晚、至少幾晚）算；
+  後端推播與 `GET /api/ingredients/alerts` 用預設設定（12 晚、6 晚、一年 16 晚）。
+- 服務生頁與吧台頁本來就沒有「低於補貨點」的提醒，這次也沒有新增；
+  服務生下單時唯一會跳出的是庫存不夠做這杯時的「庫存不足」拒收訊息。
 
 ## 認領的調酒師與延後出酒
 
