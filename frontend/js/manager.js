@@ -591,6 +591,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const mvAmount = document.getElementById("mv-amount");
   const mvAmountLabel = document.getElementById("mv-amount-label");
   const mvUnit = document.getElementById("mv-unit");
+  const mvRemainingField = document.getElementById("mv-remaining-field");
+  const mvRemaining = document.getElementById("mv-remaining");
+  const mvRemainingUnit = document.getElementById("mv-remaining-unit");
   const mvNote = document.getElementById("mv-note");
   const mvPreview = document.getElementById("mv-preview");
   const mvError = document.getElementById("mv-error");
@@ -623,27 +626,54 @@ document.addEventListener("DOMContentLoaded", () => {
     const kind = radio("mv-kind");
     mvPurposeBox.hidden = kind !== "non_sale_use";
     mvAmountLabel.textContent = MV_AMOUNT_LABEL[kind] ?? "數量";
-    // 單位：原料自己的單位；有填每瓶容量的，進貨與盤點也可以用「瓶」。
+    // 單位：原料自己的單位；有填每瓶容量的也可以用「瓶」。
     // 換了類型就回到原料自己的單位，避免上一筆選的「瓶」被帶到下一筆
-    const unitKeep = kind === mvLastKind ? mvUnit.value : "";
+    const kindChanged = kind !== mvLastKind;
     mvLastKind = kind;
-    const bottleOk = ing?.bottle_ml && kind !== "non_sale_use";
-    mvUnit.innerHTML = `<option value="">${escapeHtml(ing?.unit ?? "ml")}</option>` +
-      (bottleOk ? `<option value="bottle">瓶（${fmtQty(ing.bottle_ml)} ${escapeHtml(ing.unit)}）</option>` : "");
-    mvUnit.value = bottleOk ? unitKeep : "";
+    const unitOptions = `<option value="">${escapeHtml(ing?.unit ?? "ml")}</option>` +
+      (ing?.bottle_ml ? `<option value="bottle">瓶（${fmtQty(ing.bottle_ml)} ${escapeHtml(ing.unit)}）</option>` : "");
+    for (const sel of [mvUnit, mvRemainingUnit]) {
+      const keep = kindChanged ? "" : sel.value;
+      sel.innerHTML = unitOptions;
+      sel.value = ing?.bottle_ml ? keep : "";
+    }
 
-    const amount = mvAmount.value === "" ? null : Number(mvAmount.value);
+    // 非營業使用：「用掉多少」和「剩下多少」二選一，填了一欄另一欄就鎖住
+    const nonSale = kind === "non_sale_use";
+    mvRemainingField.hidden = !nonSale;
+    if (!nonSale) mvRemaining.value = "";
+    const num = (el) => (el.value === "" ? null : Number(el.value));
+    const amount = num(mvAmount);
+    const remaining = nonSale ? num(mvRemaining) : null;
+    mvRemaining.disabled = mvRemainingUnit.disabled = amount != null;
+    mvAmount.disabled = mvUnit.disabled = remaining != null;
+    const inBase = (n, sel) => (sel.value === "bottle" ? n * ing.bottle_ml : n);
+
     let preview = "";
-    if (ing && kind && amount != null && Number.isFinite(amount)) {
-      const base = mvUnit.value === "bottle" ? amount * ing.bottle_ml : amount;
-      const delta = kind === "non_sale_use" ? -base
-        : kind === "purchase" ? base : base - ing.current_stock;
+    let ok = false;
+    if (ing && kind && remaining != null && Number.isFinite(remaining)) {
+      // 只是預覽；送出時後端會用當下的系統庫存重新算
+      const left = inBase(remaining, mvRemainingUnit);
+      const used = Math.round((ing.current_stock - left) * 1000) / 1000;
+      const leftText = mvRemainingUnit.value === "bottle"
+        ? `${fmtQty(remaining)} 瓶（${fmtQty(left)} ${ing.unit}）` : `${fmtQty(left)} ${ing.unit}`;
+      if (left < 0) preview = "剩下的量不可為負數";
+      else if (used < 0) preview = "剩下的比系統庫存多，請改用盤點調整或進貨";
+      else if (used === 0) preview = "剩下的和系統庫存一樣，等於沒有用掉，不用登記";
+      else {
+        preview = `系統目前 ${fmtQty(ing.current_stock)} ${ing.unit}，剩 ${leftText} → 記為用掉 ${
+          fmtQty(used)} ${ing.unit}`;
+        ok = true;
+      }
+    } else if (ing && kind && amount != null && Number.isFinite(amount)) {
+      const base = inBase(amount, mvUnit);
+      const delta = nonSale ? -base : kind === "purchase" ? base : base - ing.current_stock;
       preview = `庫存 ${fmtQty(ing.current_stock)} → ${fmtQty(ing.current_stock + delta)} ${
         ing.unit}（${signed(delta)}）`;
+      ok = true;
     }
     mvPreview.textContent = preview;
-    mvSubmit.disabled = !(ing && kind && amount != null && Number.isFinite(amount) &&
-      (kind !== "non_sale_use" || radio("mv-purpose")));
+    mvSubmit.disabled = !(ok && (!nonSale || radio("mv-purpose")));
   }
 
   mvForm.addEventListener("input", updateMovement);
@@ -655,19 +685,23 @@ document.addEventListener("DOMContentLoaded", () => {
     mvSubmit.disabled = true;
     mvError.textContent = "";
     try {
+      const byRemaining = radio("mv-kind") === "non_sale_use" && mvRemaining.value !== "";
       const r = await apiSend("POST", "/stock-movements", {
         ingredient_id: Number(mvIngredient.value),
         kind: radio("mv-kind"),
-        amount: Number(mvAmount.value),
-        unit: mvUnit.value || null,
+        amount: byRemaining ? null : Number(mvAmount.value),
+        remaining: byRemaining ? Number(mvRemaining.value) : null,
+        unit: (byRemaining ? mvRemainingUnit.value : mvUnit.value) || null,
         purpose: radio("mv-purpose") || null,
         note: mvNote.value.trim() || null,
       });
       // 送出後清掉類型、用途、數量與備註，下一筆一定要重新選，避免手滑重複登記
       mvForm.querySelectorAll('input[type="radio"]').forEach((el) => { el.checked = false; });
       mvAmount.value = "";
+      mvRemaining.value = "";
       mvNote.value = "";
       mvUnit.value = "";
+      mvRemainingUnit.value = "";
       mvLastKind = "";
       await Promise.all([refreshStock(), refreshMovements(), refreshReorder()]);
       mvPreview.textContent = `✓ 已登記：${r.name} ${signed(r.delta)} ${r.unit}，庫存 ${fmtQty(r.after)} ${r.unit}`;

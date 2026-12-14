@@ -47,6 +47,13 @@
             <select id="mv-unit" aria-label="單位"></select>
           </span>
         </label>
+        <!-- 非營業使用才出現：和「用掉多少」二選一，填了一欄另一欄就不能填 -->
+        <label class="mv-field" id="mv-remaining-field" hidden>剩下多少
+          <span class="mv-amount-row">
+            <input type="number" id="mv-remaining" inputmode="decimal" step="any" min="0">
+            <select id="mv-remaining-unit" aria-label="剩下多少的單位"></select>
+          </span>
+        </label>
         <p id="mv-preview" class="mv-preview"></p>
         <label class="mv-field">備註（選填）
           <input type="text" id="mv-note" maxlength="200" placeholder="例：社課示範 Gin Fizz">

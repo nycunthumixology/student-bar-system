@@ -244,3 +244,95 @@ def test_before_migration(ings):
     assert r.status_code == 503 and "init_db.py" in r.json()["detail"]
     assert client.get("/api/stock-movements").json() == []
     assert client.get("/api/reorder").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# 非營業使用：用「剩下多少」登記
+# ---------------------------------------------------------------------------
+def test_remaining_in_ml(ings):
+    """琴酒系統 1000 ml，剩 715 ml → 記為用掉 285 ml，備註寫是用剩餘量換算的。"""
+    engine, ids = ings
+    gin = ids["琴酒"]
+    r = _post(_client(), ingredient_id=gin, kind="non_sale_use", remaining=715,
+              purpose="other", note="社課")
+    assert r.status_code == 201, r.text
+    assert (r.json()["before"], r.json()["after"], r.json()["delta"]) == (1000, 715, -285)
+    assert _stock(engine, gin) == 715
+    assert _moves(engine, gin) == [("non_sale_use", -285, "other", "剩餘 715 ml 換算；社課")]
+
+
+def test_remaining_in_bottles(ings):
+    """琴酒每瓶 700 ml，系統 1000 ml，剩 0.5 瓶（350 ml）→ 用掉 650 ml。"""
+    engine, ids = ings
+    gin = ids["琴酒"]
+    r = _post(_client(), ingredient_id=gin, kind="non_sale_use", remaining=0.5, unit="bottle",
+              purpose="other")
+    assert r.status_code == 201, r.text
+    assert _stock(engine, gin) == 350
+    assert _moves(engine, gin) == [
+        ("non_sale_use", -650, "other", "剩餘 0.5 瓶（350 ml）換算")]
+    # 沒填每瓶容量的原料不能用瓶
+    r = _post(_client(), ingredient_id=ids["檸檬汁"], kind="non_sale_use", remaining=0.5,
+              unit="bottle", purpose="other")
+    assert r.status_code == 400 and "每瓶容量" in r.json()["detail"]
+
+
+def test_remaining_uses_stock_at_submit_time(ings):
+    """後端用送出當下的庫存算，不採用前端看到的舊數字：中間有人登記了進貨也算得對。"""
+    engine, ids = ings
+    gin = ids["琴酒"]
+    client = _client()
+    assert _post(client, ingredient_id=gin, kind="purchase", amount=200).status_code == 201
+    r = _post(client, ingredient_id=gin, kind="non_sale_use", remaining=1000, purpose="other",
+              amount_used_by_frontend=0)  # 前端多帶的欄位一律不理
+    assert r.status_code == 201
+    assert r.json()["delta"] == -200 and _stock(engine, gin) == 1000
+
+
+def test_remaining_not_less_than_stock_rejected(ings):
+    engine, ids = ings
+    gin = ids["琴酒"]
+    client = _client()
+    r = _post(client, ingredient_id=gin, kind="non_sale_use", remaining=1200, purpose="other")
+    assert r.status_code == 409
+    assert r.json()["detail"] == "剩下的比系統庫存多，請改用盤點調整或進貨"
+    r = _post(client, ingredient_id=gin, kind="non_sale_use", remaining=1000, purpose="other")
+    assert r.status_code == 409 and "沒有用掉" in r.json()["detail"]
+    # 瓶：2 瓶 = 1400 ml > 1000 ml
+    r = _post(client, ingredient_id=gin, kind="non_sale_use", remaining=2, unit="bottle",
+              purpose="other")
+    assert r.status_code == 409
+    r = _post(client, ingredient_id=gin, kind="non_sale_use", remaining=-5, purpose="other")
+    assert r.status_code == 400
+    assert _stock(engine, gin) == 1000 and _moves(engine, gin) == []
+
+
+def test_used_and_remaining_exactly_one(ings):
+    engine, ids = ings
+    gin = ids["琴酒"]
+    client = _client()
+    r = _post(client, ingredient_id=gin, kind="non_sale_use", amount=50, remaining=900,
+              purpose="other")
+    assert r.status_code == 400 and "只能填一個" in r.json()["detail"]
+    r = _post(client, ingredient_id=gin, kind="non_sale_use", purpose="other")
+    assert r.status_code == 400 and "用掉多少或剩下多少" in r.json()["detail"]
+    # 進貨、盤點調整不接受剩下多少
+    for kind in ("purchase", "stock_adjust"):
+        r = _post(client, ingredient_id=gin, kind=kind, amount=100, remaining=900)
+        assert r.status_code == 400 and "只有非營業使用" in r.json()["detail"]
+    assert _stock(engine, gin) == 1000 and _moves(engine, gin) == []
+
+
+def test_remaining_counts_in_reorder_usage(ings):
+    """用剩下多少登記的「營業後社員用酒」算進最近一次營業夜的用量。"""
+    engine, ids = ings
+    gin = ids["琴酒"]
+    _sale_night(engine, gin, "2020-01-03")
+    r = _post(_client(), ingredient_id=gin, kind="non_sale_use", remaining=880,
+              purpose="after_service")
+    assert r.status_code == 201, r.text
+
+    from backend import reorder
+
+    with engine.connect() as conn:
+        assert reorder.nightly_usage(conn, 12)[gin] == [100 + 120]

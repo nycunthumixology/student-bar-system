@@ -3,7 +3,8 @@
 後台有兩個入口會改庫存：「庫存異動登錄」和原料管理的「編輯」直接改數字。
 兩個入口都呼叫這裡的 record()，規則只有一份：
 
-- 非營業使用：輸入用掉多少，庫存扣掉這個量；一定要選用途
+- 非營業使用：輸入用掉多少，或輸入剩下多少（二選一），庫存扣掉用掉的量；一定要選用途
+    剩下多少：用送出當下的系統庫存換算，用掉 = 系統庫存 − 剩下，備註記「剩餘 X 換算」
     after_service  營業後社員用酒 → 補貨計算算進最近一次已經過去的營業夜
     other          社課／其他時段使用 → 補貨計算算進下一個營業夜
 - 進貨：輸入買了多少（原料的單位，或「瓶」，要先填每瓶容量），庫存加上這個量
@@ -46,12 +47,13 @@ def has_business_night(conn: Connection) -> bool:
 
 def record(conn: Connection, ingredient_id: int, *, kind: str | None,
            amount: float | None, bottles: bool = False, purpose: str | None = None,
-           note: str | None = None) -> dict:
+           note: str | None = None, remaining: float | None = None) -> dict:
     """登錄一筆非營業使用／進貨／盤點調整，改庫存並寫進異動紀錄（未 commit）。
 
     amount 的意思依類型不同：非營業使用是「用掉多少」、進貨是「買了多少」、
-    盤點調整是「盤點後的實際數量」。bottles=True 表示 amount 的單位是瓶。
-    不合規則一律 400／409，什麼都不改。
+    盤點調整是「盤點後的實際數量」。bottles=True 表示 amount（或 remaining）的單位是瓶。
+    remaining 只用於非營業使用，和 amount 二選一：用鎖住後的系統庫存算出用掉多少，
+    不採用前端算的結果。不合規則一律 400／409，什麼都不改。
     """
     if not manual_moves_ready(conn):
         raise HTTPException(
@@ -59,8 +61,18 @@ def record(conn: Connection, ingredient_id: int, *, kind: str | None,
         )
     if kind not in KINDS:
         raise HTTPException(status_code=400, detail="請選擇類型（非營業使用／進貨／盤點調整）")
-    if amount is None or not math.isfinite(amount):
+    if kind == "non_sale_use":
+        if amount is not None and remaining is not None:
+            raise HTTPException(status_code=400, detail="用掉多少和剩下多少只能填一個")
+        if amount is None and remaining is None:
+            raise HTTPException(status_code=400, detail="請輸入用掉多少或剩下多少")
+    elif remaining is not None:
+        raise HTTPException(status_code=400, detail="只有非營業使用可以填剩下多少")
+    given = remaining if remaining is not None else amount
+    if given is None or not math.isfinite(given):
         raise HTTPException(status_code=400, detail="請輸入數量")
+    if remaining is not None and remaining < 0:
+        raise HTTPException(status_code=400, detail="剩下的量不可為負數")
 
     ing = conn.execute(
         text("SELECT id, name, unit, current_stock, is_unlimited, bottle_ml "
@@ -79,10 +91,27 @@ def record(conn: Connection, ingredient_id: int, *, kind: str | None,
                 detail=f"「{ing['name']}」還沒填每瓶容量，請直接輸入 {ing['unit']}，"
                        "或先在原料編輯裡填每瓶容量",
             )
-        amount = amount * ing["bottle_ml"]
+        if amount is not None:
+            amount = amount * ing["bottle_ml"]
 
     before = ing["current_stock"]
     unit = ing["unit"]
+    from_remaining = None
+    if remaining is not None:
+        # 用掉 = 送出當下（已鎖住）的系統庫存 − 剩下
+        left = remaining * ing["bottle_ml"] if bottles else remaining
+        if round(left, 3) > round(before, 3):
+            raise HTTPException(
+                status_code=409, detail="剩下的比系統庫存多，請改用盤點調整或進貨"
+            )
+        if round(left, 3) == round(before, 3):
+            raise HTTPException(
+                status_code=409,
+                detail=f"剩下的和系統庫存（{_fmt(before)} {unit}）一樣，等於沒有用掉，不用登記",
+            )
+        amount = before - left
+        from_remaining = (f"剩餘 {_fmt(remaining)} 瓶（{_fmt(left)} {unit}）換算" if bottles
+                          else f"剩餘 {_fmt(left)} {unit} 換算")
     if kind == "non_sale_use":
         if amount <= 0:
             raise HTTPException(status_code=400, detail="用掉的量要大於 0")
@@ -113,7 +142,10 @@ def record(conn: Connection, ingredient_id: int, *, kind: str | None,
         delta = amount - before
         purpose = None
 
-    note = (note or "").strip()[:200] or None
+    note = (note or "").strip()
+    if from_remaining:
+        note = f"{from_remaining}；{note}" if note else from_remaining
+    note = note[:200] or None
     after = round(before + delta, 3)
     conn.execute(
         text("UPDATE ingredients SET current_stock = :after WHERE id = :id"),
@@ -126,7 +158,7 @@ def record(conn: Connection, ingredient_id: int, *, kind: str | None,
     return {
         "ingredient_id": ingredient_id, "name": ing["name"], "unit": unit,
         "kind": kind, "purpose": purpose, "before": before, "after": after,
-        "delta": round(delta, 3),
+        "delta": round(delta, 3), "note": note,
     }
 
 
