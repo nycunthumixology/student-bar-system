@@ -4,6 +4,7 @@
 訂單狀態一律取「最落後的品項」，所有品項都做完才算完成。
 """
 
+import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,7 +14,7 @@ from sqlalchemy.engine import Connection
 from backend import delays, inventory, order_log, substitutions
 from backend.business_day import TODAY_SQL, business_date_sql
 from backend.database import (
-    claim_ready,
+    claim_ready, engine,
     get_db,
     row_to_dict,
     rows_to_dicts,
@@ -154,9 +155,9 @@ def _with_items(db: Connection, groups: list[dict]) -> list[dict]:
     return groups
 
 
-def _get_or_404(db: Connection, group_id: int) -> dict:
+def _get_or_404(db: Connection, group_id: int, *, lock=False) -> dict:
     row = db.execute(
-        text(_SELECT_GROUP + " WHERE id = :id"), {"id": group_id}
+        text(_SELECT_GROUP + " WHERE id = :id" + (" FOR UPDATE" if lock else "")), {"id": group_id}
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="找不到這筆訂單")
@@ -170,6 +171,7 @@ def list_orders(
     payment_status: Optional[str] = None,  # 'paid' / 'unpaid'
     today: bool = False,
     business_day: bool = False,
+    bar_queue: bool = False,
     db: Connection = Depends(get_db),
 ):
     """訂單列表，可用 ?status=new&table_number=3&payment_status=paid&today=true 過濾。
@@ -195,6 +197,8 @@ def list_orders(
             )
         conditions.append("payment_status = :payment_status")
         params["payment_status"] = payment_status
+    if bar_queue:
+        conditions.append("status IN ('new', 'preparing') AND payment_status = 'paid'")
     if today:
         conditions.append(f"{_BUSINESS_DATE} = {_TODAY_BUSINESS_DATE}")
     if business_day:
@@ -221,12 +225,14 @@ def get_order(group_id: int, db: Connection = Depends(get_db)):
 def _validate_items(db: Connection, items: list[OrderItemIn]) -> None:
     if not items:
         raise HTTPException(status_code=400, detail="訂單至少要有一個品項")
+    drinks = {r.id: r for r in db.execute(
+        text("SELECT id, name, is_available FROM drinks WHERE id = ANY(:ids)"),
+        {"ids": sorted({item.drink_id for item in items})}
+    )}
     for item in items:
         if item.quantity < 1:
             raise HTTPException(status_code=400, detail="每個品項數量至少為 1")
-        drink = db.execute(
-            text("SELECT * FROM drinks WHERE id = :id"), {"id": item.drink_id}
-        ).fetchone()
+        drink = drinks.get(item.drink_id)
         if drink is None:
             raise HTTPException(status_code=404, detail="找不到這杯飲料")
         if not drink.is_available:
@@ -301,7 +307,19 @@ def _restore_items(
 
 
 @router.post("", status_code=201)
-async def create_order(payload: OrderCreate, db: Connection = Depends(get_db)):
+async def create_order(payload: OrderCreate):
+    order, affected = await asyncio.to_thread(_create_order, payload)
+    await manager.broadcast({"event": "order_created", "order": order})
+    await inventory.notify_stock(manager, affected)
+    return order
+
+
+def _create_order(payload):
+    with engine.begin() as db:
+        return _insert_order(db, payload)
+
+
+def _insert_order(db, payload):
     """建立訂單。客人是在櫃檯付完錢才點單，所以建立即已付款。
 
     付款狀態和訂單在同一個 INSERT 裡決定，和扣庫存、寫品項同屬一個
@@ -322,12 +340,7 @@ async def create_order(payload: OrderCreate, db: Connection = Depends(get_db)):
         {"table_number": payload.table_number},
     ).scalar_one()
     affected = _insert_and_deduct(db, group_id, payload.items, swaps, note="下單")
-    db.commit()
-
-    order = _get_or_404(db, group_id)
-    await manager.broadcast({"event": "order_created", "order": order})
-    await inventory.broadcast_stock_events(db, manager, affected)
-    return order
+    return _get_or_404(db, group_id), affected
 
 
 def _items_differ(current: list[dict], incoming: list[OrderItemIn]) -> bool:
@@ -369,7 +382,7 @@ async def edit_order(
     單純把客人換個位子不算服務生填錯。同一次連品項一起改就照常 +1。
     帶了 items 就整組取代，庫存先全部退回再依新內容重扣。
     """
-    order = _get_or_404(db, group_id)
+    order = _get_or_404(db, group_id, lock=True)
     if payload.items is not None and order["status"] != "new":
         raise HTTPException(
             status_code=409,
@@ -579,7 +592,7 @@ async def revert_status(
     已送達不能退。庫存不受影響：扣料只在建立訂單時發生，
     退料只在「還沒開工就取消」時發生，狀態前後移動都不碰庫存。
     """
-    order = _get_or_404(db, group_id)
+    order = _get_or_404(db, group_id, lock=True)
     current = order["status"]
     target = _revert_target(current)
     _ensure_same_day(db, group_id, current)
@@ -615,7 +628,7 @@ async def revert_item_status(
     db: Connection = Depends(get_db),
 ):
     """把單一品項退回上一個狀態；同一張訂單的其他品項不受影響。"""
-    order = _get_or_404(db, group_id)
+    order = _get_or_404(db, group_id, lock=True)
     item = next((i for i in order["items"] if i["id"] == item_id), None)
     if item is None:
         raise HTTPException(status_code=404, detail="這張訂單沒有這個品項")
@@ -641,14 +654,27 @@ async def revert_item_status(
 
 
 @router.patch("/{group_id}/status")
-async def update_status(
-    group_id: int,
-    payload: OrderStatusUpdate,
-    db: Connection = Depends(get_db),
-):
+async def update_status(group_id: int, payload: OrderStatusUpdate):
+    updated, restored = await asyncio.to_thread(_change_status, group_id, payload)
+    await manager.broadcast({"event": "order_updated", "order": updated})
+    if restored:
+        await inventory.notify_stock(manager, restored)
+    return updated
+
+
+def _change_status(group_id, payload):
+    with engine.begin() as db:
+        return _transition(db, group_id, payload)
+
+
+def _transition(db, group_id, payload):
     """推進整張訂單的狀態，所有還沒到該階段的品項一起帶過去。"""
-    order = _get_or_404(db, group_id)
-    current, target = order["status"], payload.status
+    # 一般推進只需狀態，取消才需要舊品項以退料。
+    current = db.execute(text("SELECT status FROM order_groups WHERE id=:id FOR UPDATE"),
+                         {"id": group_id}).scalar()
+    if current is None:
+        raise HTTPException(404, "找不到這筆訂單")
+    target = payload.status
     if target not in ALLOWED_TRANSITIONS:
         raise HTTPException(status_code=400, detail=f"未知狀態: {target}")
     if target not in ALLOWED_TRANSITIONS[current]:
@@ -657,6 +683,8 @@ async def update_status(
         )
 
     if target == "cancelled":
+        if current == "new":
+            old_items = _items_of(db, [group_id])[group_id]
         db.execute(
             text(
                 "UPDATE order_items SET status = 'cancelled' "
@@ -685,14 +713,9 @@ async def update_status(
     # 還沒開始製作就取消 → 把配方用量退回庫存
     restored: list[int] = []
     if target == "cancelled" and current == "new":
-        restored = _restore_items(db, group_id, order["items"], note="取消訂單")
+        restored = _restore_items(db, group_id, old_items, note="取消訂單")
 
-    db.commit()
-    updated = _get_or_404(db, group_id)
-    await manager.broadcast({"event": "order_updated", "order": updated})
-    if restored:
-        await inventory.broadcast_stock_events(db, manager, restored)
-    return updated
+    return _get_or_404(db, group_id), restored
 
 
 @router.patch("/{group_id}/items/{item_id}/status")
@@ -703,7 +726,7 @@ async def update_item_status(
     db: Connection = Depends(get_db),
 ):
     """單獨推進某個品項的狀態；訂單狀態隨之重算。"""
-    order = _get_or_404(db, group_id)
+    order = _get_or_404(db, group_id, lock=True)
     item = next((i for i in order["items"] if i["id"] == item_id), None)
     if item is None:
         raise HTTPException(status_code=404, detail="這張訂單沒有這個品項")
@@ -750,7 +773,7 @@ async def take_over(group_id: int, payload: ActorIn, db: Connection = Depends(ge
         raise HTTPException(
             status_code=503, detail="資料庫還沒有認領欄位，請先執行 init_db.py"
         )
-    order = _get_or_404(db, group_id)
+    order = _get_or_404(db, group_id, lock=True)
     if order["status"] != "preparing":
         raise HTTPException(status_code=409, detail="只有製作中的訂單可以改由別人做")
     name = order_log.clean_actor(payload.actor)
@@ -774,7 +797,7 @@ async def take_over(group_id: int, payload: ActorIn, db: Connection = Depends(ge
 @router.post("/{group_id}/delay")
 async def delay_order(group_id: int, payload: DelayIn, db: Connection = Depends(get_db)):
     """延後出酒（服務生頁）：選預計送酒給客人的時間，期間暫停逾時。規則見 backend/delays.py。"""
-    order = _get_or_404(db, group_id)
+    order = _get_or_404(db, group_id, lock=True)
     delays.start_delay(db, order, payload.serve_at, payload.actor)
     db.commit()
     updated = _get_or_404(db, group_id)
@@ -787,7 +810,7 @@ async def resume_order(
     group_id: int, payload: Optional[ActorIn] = None, db: Connection = Depends(get_db)
 ):
     """⏩ 繼續：提前結束延後，逾時從現在重新計時。"""
-    order = _get_or_404(db, group_id)
+    order = _get_or_404(db, group_id, lock=True)
     actor = payload.actor if payload else None
     if not delays.end_active(db, group_id, order["status"], "resume", actor):
         db.commit()  # 可能剛好自動恢復，補上的紀錄要存

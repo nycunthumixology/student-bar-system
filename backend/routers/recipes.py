@@ -97,21 +97,20 @@ async def set_recipe(
     db: Connection = Depends(get_db),
 ):
     """整組覆蓋配方：傳入完整原料清單，舊配方會被取代。"""
-    _ensure_drink(db, drink_id)
+    if db.execute(text("SELECT id FROM drinks WHERE id=:id FOR UPDATE"),
+                  {"id": drink_id}).first() is None:
+        raise HTTPException(404, "找不到這杯飲料")
     ingredient_ids = [item.ingredient_id for item in items]
     if len(set(ingredient_ids)) != len(ingredient_ids):
         raise HTTPException(status_code=400, detail="同一原料重複出現")
     for item in items:
         if item.quantity_needed <= 0:
             raise HTTPException(status_code=400, detail="用量必須大於 0")
-        exists = db.execute(
-            text("SELECT 1 FROM ingredients WHERE id = :id"),
-            {"id": item.ingredient_id},
-        ).fetchone()
-        if exists is None:
-            raise HTTPException(
-                status_code=404, detail=f"找不到原料 id={item.ingredient_id}"
-            )
+    existing = set(db.execute(text("SELECT id FROM ingredients WHERE id = ANY(:ids)"),
+                              {"ids": ingredient_ids}).scalars())
+    for key in ingredient_ids:
+        if key not in existing:
+            raise HTTPException(404, f"找不到原料 id={key}")
 
     # 「換算估值」這類註記說的是「這個數字是換算來的」。經理把用量改掉之後
     # 那句話就不成立了，所以用量有變動的列要把註記清掉，沒動到的才保留。
