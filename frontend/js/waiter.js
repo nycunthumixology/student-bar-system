@@ -61,7 +61,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const expandedSettled = new Set(); // 已結清訂單被點開的，重繪後要保持
   let doneOpen = false; // 整個區塊預設收合
 
-  // 浮動提示（超時警報、操作成功）只在吧台頁顯示。
+  // 外場只有操作失敗時才提示。
   // 這一頁畫面本來就滿，左下角的提示會壓到購物車與「已收款並送出」，
   // 所以不呼叫 setupAndonToasts／showActionToast；
   // 超時一律只靠紅色逾時卡片（.overdue）與「已等 N 分」提醒，沒有聲音。
@@ -77,7 +77,30 @@ document.addEventListener("DOMContentLoaded", () => {
     const summary = li.dataset.summary ?? "";
     return `${li.dataset.table ? tableLabel(table) : table.trim()} ${summary}`.trim();
   }
-  const renderDeliverList = createListRenderer(deliverList, guard);
+  const deliveryGuard = createClickGuard(deliverList);
+  const delivering = new Set();
+  const renderDeliverList = createListRenderer(deliverList, {
+    markShifted() {
+      deliveryGuard.markShifted();
+      guard.markShifted();
+    },
+  });
+  function syncDeliveryButtons() {
+    for (const list of [deliverList, doneList, orderList]) {
+      for (const el of list.querySelectorAll("[data-id], [data-order]")) {
+        const pending = delivering.has(el.dataset.id ?? el.dataset.order);
+        for (const button of el.querySelectorAll("button")) {
+          if (pending && !button.disabled) {
+            button.disabled = true;
+            button.dataset.deliveryBusy = "1";
+          } else if (!pending && button.dataset.deliveryBusy) {
+            button.disabled = false;
+            delete button.dataset.deliveryBusy;
+          }
+        }
+      }
+    }
+  }
   const renderDoneList = createListRenderer(doneList, guard);
   const renderOrderList = createListRenderer(orderList, guard, "data-order");
 
@@ -729,22 +752,22 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!btn) return;
     const { groupNext, nextStatus, groupRevert } = btn.dataset;
     if (groupNext === undefined && groupRevert === undefined) return;
-    if (!guard.allow(btn)) return; // 卡片剛位移過，這一次不算數
-
+    const id = groupNext ?? groupRevert;
+    if (delivering.has(id) || btn.closest(".card-leaving") || !deliveryGuard.allow(btn)) return;
+    delivering.add(id);
+    syncDeliveryButtons();
     try {
-      await guard.lock(async () => {
-        if (groupRevert !== undefined) {
-          // 誤觸要能快速修正，所以不做二次確認
-          await apiSend("PATCH", `/orders/${groupRevert}/revert`, { actor: WAITER });
-        } else {
-          await apiSend("PATCH", `/orders/${groupNext}/status`,
-                        { status: nextStatus, actor: WAITER });
-        }
-        await refreshOrders();
-      });
+      if (groupRevert) {
+        await apiSend("PATCH", `/orders/${id}/revert`, { actor: WAITER });
+      } else {
+        await apiSend("PATCH", `/orders/${id}/status`, { status: nextStatus, actor: WAITER });
+      }
     } catch (err) {
-      alert(`狀態更新失敗：${err.message}`);
-      await refreshOrders(); // 可能被別台裝置先更新了，重抓一次
+      showActionToast(`${cardLabel(btn)} 更新失敗：${err.message}`);
+    } finally {
+      await guardedRefresh(refreshOrders);
+      delivering.delete(id);
+      syncDeliveryButtons();
     }
   });
 
@@ -952,11 +975,16 @@ document.addEventListener("DOMContentLoaded", () => {
       </div>`;
   }
 
-  async function refreshOrders() {
+  let requested = 0;
+  let rendered = 0;
+  const refreshOrders = coalescedRefresh(async () => {
+    const version = ++requested;
     // business_day=true：本營業日的單，外加任何還沒結清的。
     // 營業日的切點（凌晨 5 點）由後端算，前端不碰瀏覽器時間——
     // 裝置時鐘跑掉也不會看到錯的清單。
     const orders = await apiGet("/orders?business_day=true");
+    if (version < rendered) return;
+    rendered = version;
     // 延後到點自動恢復時重畫（標籤拿掉、開始計時、按鈕換回「延後」）
     scheduleResumeRefresh(orders, refreshOrders);
     // 待送達永遠要更新：服務生在改單時，吧台可能正好完成了另一張
@@ -964,6 +992,7 @@ document.addEventListener("DOMContentLoaded", () => {
     renderDone(orders);
     // 下方清單在編輯中不重繪，避免使用者打到一半的內容被蓋掉
     if (editingId !== null) {
+      syncDeliveryButtons();
       pendingRefresh = true;
       return;
     }
@@ -1005,8 +1034,9 @@ document.addEventListener("DOMContentLoaded", () => {
         : '<li class="placeholder">尚無訂單</li>',
       new Set(shown.map((o) => String(o.id)))
     );
+    syncDeliveryButtons();
     updateTotalWait();
-  }
+  });
 
   async function openEditor(id) {
     const order = await apiGet(`/orders/${id}`);
