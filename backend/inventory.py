@@ -5,6 +5,9 @@ reorder_point 欄位保留在資料庫裡，但已經不再使用。
 低於補貨點只會警示，不會擋訂單；只有庫存不夠做這杯酒譜時才拒收（deduct_item）。
 """
 
+import asyncio
+import logging
+
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
@@ -140,6 +143,20 @@ def deduct_item(db: Connection, *, drink_id: int, quantity: int,
     log=False 是給還沒跑 migration、沒有 stock_movements 表的資料庫用的。
     """
     usage = usage_for(db, drink_id, quantity, swaps)
+    # 一杯的兩種基酒可能都換成相同原料。先合計，再依 ID 鎖定最新庫存。
+    combined = {}
+    for entry in usage:
+        key = entry["ingredient_id"]
+        if key in combined:
+            combined[key]["need"] += entry["need"]
+        else:
+            combined[key] = entry
+    if combined:
+        for r in db.execute(text("SELECT id, current_stock FROM ingredients "
+                                 "WHERE id = ANY(:ids) ORDER BY id FOR UPDATE"),
+                            {"ids": list(combined)}):
+            combined[r.id]["current_stock"] = r.current_stock
+    usage = list(combined.values())
     shortages = [
         f"{u['name']} 需要 {round(u['need'], 3)} {u['unit']}"
         f"（僅剩 {round(u['current_stock'], 3)} {u['unit']}）"
@@ -232,5 +249,23 @@ async def broadcast_stock_events(db: Connection, manager, affected: list[int]):
             {"event": "ingredient_updated", "ingredient_ids": affected}
         )
     alerts = low_stock(db)
+    if alerts:
+        await manager.broadcast({"event": "stock_alert", "alerts": alerts})
+
+def _read_alerts():
+    from backend.database import engine
+    with engine.connect() as db:
+        return low_stock(db)
+
+
+async def notify_stock(manager, affected):
+    """已經提交後才發通知，警示查詢失敗不能讓前端誤判整車未成立。"""
+    if affected:
+        await manager.broadcast({"event": "ingredient_updated", "ingredient_ids": affected})
+    try:
+        alerts = await asyncio.to_thread(_read_alerts)
+    except Exception:
+        logging.getLogger("uvicorn.error").exception("庫存警示查詢失敗")
+        return
     if alerts:
         await manager.broadcast({"event": "stock_alert", "alerts": alerts})

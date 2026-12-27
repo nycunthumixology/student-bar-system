@@ -38,20 +38,89 @@ document.addEventListener("DOMContentLoaded", () => {
   // 製作中欄位增加卡片，不會移動新訂單，不該擋下一次接單。
   // 反過來新訂單位移時，窄螢幕下方的製作中欄位也可能跟著動。
   const startGuard = createClickGuard(queues.new);
-  const starting = new Set();
-  function syncStartButtons() {
-    for (const btn of queues.new.querySelectorAll("button[data-group-next]")) {
-      const pending = starting.has(btn.dataset.groupNext);
-      btn.disabled = pending || !!btn.closest(".card-leaving");
-      const label = pending ? "接單中…" : NEXT_LABEL.new;
-      if (btn.textContent.trim() !== label) btn.textContent = label;
+  const busy = new Set();
+  const selected = new Set();
+  const batchBtn = document.getElementById("start-batch");
+  const selectBtn = document.getElementById("select-orders");
+  const mineBtn = document.getElementById("only-mine");
+  const totals = document.getElementById("drink-totals");
+  let mine = false;
+  let batchRunning = false;
+  let orders = [];
+  let eligible = [];
+
+  function syncButtons() {
+    for (const queue of Object.values(queues)) {
+      for (const li of queue.querySelectorAll("li[data-id]:not(.card-leaving)")) {
+        const id = li.dataset.id;
+        const pending = busy.has(id);
+        const check = li.querySelector("[data-select]");
+        if (check) check.checked = selected.has(id);
+        li.classList.toggle("picked", !!check && check.checked);
+        for (const field of li.querySelectorAll("input, button:not([data-recipe])")) {
+          field.disabled = pending;
+          if (field.dataset.groupNext) {
+            const label = pending ? (check ? "接單中…" : "更新中…")
+              : field.hasAttribute("data-also-deliver") ? DELIVER_LABEL : NEXT_LABEL[li.dataset.status];
+            if (field.textContent.trim() !== label) field.textContent = label;
+          }
+        }
+      }
     }
+    selectBtn.textContent = selected.size ? "取消選取" : "全選未延後";
+    selectBtn.disabled = batchRunning || (!selected.size && !eligible.length);
+    batchBtn.textContent = batchRunning ? "接單中…" : `接單（${selected.size}）`;
+    batchBtn.disabled = batchRunning || !selected.size;
   }
+
+  function renderTotals(items) {
+    // 僅計未延後且仍在等待的杯，客製另標，不能直接當成同一份配方。
+    const counts = new Map();
+    eligible = [];
+    for (const order of items) {
+      if (isDelayed(order)) continue;
+      eligible.push(String(order.id));
+      for (const item of order.items) {
+        if (item.status !== "new") continue;
+        const entry = counts.get(item.drink_id) || { name: item.drink_name, qty: 0, custom: 0 };
+        entry.qty += item.quantity;
+        if (item.special_request || item.substitutions?.length) entry.custom += item.quantity;
+        counts.set(item.drink_id, entry);
+      }
+    }
+    const active = new Set(items.map(o => String(o.id)));
+    for (const id of selected) if (!active.has(id)) selected.delete(id);
+    const html = [...counts.values()].map(c =>
+      `<span>${escapeHtml(c.name)} <b>× ${c.qty}</b>${c.custom ? `（客製 ${c.custom}）` : ""}</span>`
+    ).join("") || "目前沒有待製作的飲品";
+    if (totals.innerHTML !== html) totals.innerHTML = html;
+  }
+
+  selectBtn.onclick = () => {
+    if (selected.size) selected.clear();
+    else for (const id of eligible) if (!busy.has(id)) selected.add(id);
+    syncButtons();
+  };
+  queues.new.onchange = e => {
+    const id = e.target.dataset.select;
+    if (!id || busy.has(id)) return;
+    if (e.target.checked) selected.add(id);
+    else selected.delete(id);
+    syncButtons();
+  };
+  mineBtn.onclick = async () => {
+    if (!mine && !await ensureName()) return;
+    mine = !mine;
+    mineBtn.setAttribute("aria-pressed", String(mine));
+    renderQueue.preparing.reset();
+    renderOrders();
+  };
+
   const renderQueue = {
     new: createListRenderer(queues.new, {
       markShifted() {
         startGuard.markShifted();
-        guard.markShifted();
+        if (matchMedia("(max-width: 900px)").matches) guard.markShifted();
       },
     }),
     preparing: createListRenderer(queues.preparing, guard),
@@ -174,6 +243,7 @@ document.addEventListener("DOMContentLoaded", () => {
           ${order.delivered_at ? `data-ended="${escapeHtml(order.delivered_at)}"` : ""}
           data-summary="${escapeHtml(order.summary)}">
         <div class="order-row card-head">
+          ${order.status === "new" ? `<label class="pick"><input type="checkbox" data-select="${order.id}">選取</label>` : ""}
           <strong>${escapeHtml(tableLabel(order.table_number))}</strong>
           <span class="card-count">${order.item_count} 品項 / ${order.total_quantity} 杯</span>
           ${mixed ? '<span class="badge badge-preparing">品項進度不一</span>' : ""}
@@ -185,7 +255,7 @@ document.addEventListener("DOMContentLoaded", () => {
         <div class="card-items">
           ${order.items
             .map(
-              (i) => `<div class="card-item-brief">${escapeHtml(i.drink_name)} × ${i.quantity}${
+              (i) => `<div class="card-item-brief"><button class="recipe-link" data-recipe="${i.id}" title="查看酒譜">${escapeHtml(i.drink_name)}</button> × ${i.quantity}${
                 swapLine(i)
               }${
                 i.special_request ? `<span class="order-note">備註：${escapeHtml(i.special_request)}</span>` : ""
@@ -259,7 +329,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // 重繪會替換整張卡片。按住下一張的瞬間若收到推播，等 click 後再畫，
   // 避免 pointerdown 和 pointerup 落在兩個 DOM 節點而漏接。長按也不能卡住刷新。
   let press = null;
-  queues.new.addEventListener("pointerdown", (event) => {
+  document.addEventListener("pointerdown", (event) => {
     if (!event.target.closest("button[data-group-next]")) return;
     const current = new Promise((resolve) => {
       const finish = () => {
@@ -278,15 +348,21 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let requested = 0;
   let rendered = 0;
-  async function refresh() {
+  const refresh = coalescedRefresh(async () => {
     const version = ++requested;
     // 新訂單／製作中不加日期條件，跨午夜還沒做完的訂單才不會從佇列消失。
     // 只拿已付款的單：客人在櫃檯付完錢才點單，沒收到錢的不該開始調。
-    const orders = await apiGet("/orders?payment_status=paid");
+    const result = await apiGet("/orders?payment_status=paid&bar_queue=true");
     if (press) await press;
     // 推播、接單回覆和輪詢可能同時到達，舊回應不能蓋掉已畫出的新清單。
     if (version < rendered) return;
     rendered = version;
+    orders = result;
+    renderOrders();
+    scheduleResumeRefresh(orders, refresh);
+  });
+
+  function renderOrders() {
     for (const status of Object.keys(queues)) {
       // 後端已經濾過一次，這裡再濾一次當第二道防線
       const items = orders.filter(
@@ -295,6 +371,16 @@ document.addEventListener("DOMContentLoaded", () => {
       // 延後中的新訂單排到新訂單的最後面（同樣是延後中的，維持原本的先後）
       if (status === "new") {
         items.sort((a, b) => Number(isDelayed(a)) - Number(isDelayed(b)));
+        renderTotals(items);
+      } else {
+        const count = items.length;
+        if (mine) {
+          const name = myName();
+          for (let i = items.length - 1; i >= 0; --i)
+            if (!name || items[i].claimed_by !== name) items.splice(i, 1);
+        }
+        document.getElementById("mine-count").textContent = mine
+          ? `${myName()} · ${items.length} / ${count} 張` : `共 ${count} 張`;
       }
       renderQueue[status](
         items.length
@@ -303,11 +389,10 @@ document.addEventListener("DOMContentLoaded", () => {
         new Set(items.map((o) => String(o.id)))
       );
     }
-    syncStartButtons();
+    syncButtons();
     updateAndon();
     updateTotalWait();
-    // 延後到點自動恢復：拿掉延後標籤、開始計時、重新排序
-    scheduleResumeRefresh(orders, refresh);
+
   }
 
   // ---------------- 酒譜（只讀） ----------------
@@ -333,12 +418,57 @@ document.addEventListener("DOMContentLoaded", () => {
       </div>`;
   }
 
+  // 共用短期快取與進行中的請求。失敗不快取，配方異動、重連時立即失效。
+  let cache = null;
+  let recipeVersion = 0;
+  const dialog = document.getElementById("quick-recipe");
+  const detail = document.getElementById("quick-recipe-body");
+  let openedItem;
+  function recipes() {
+    if (!cache || Date.now() >= cache.expires) {
+      const entry = { expires: Date.now() + 60000 };
+      entry.request = apiGet("/recipes").catch(err => {
+        if (cache === entry) cache = null;
+        throw err;
+      });
+      cache = entry;
+    }
+    return cache.request;
+  }
+
+  async function quickRecipe(item) {
+    openedItem = item;
+    const v = recipeVersion;
+    detail.textContent = "載入中…";
+    if (!dialog.open) dialog.showModal();
+    try {
+      const drinks = await recipes();
+      if (openedItem !== item || v !== recipeVersion) return;
+      const drink = drinks.find(d => d.drink_id === item.drink_id);
+      detail.innerHTML = (drink ? recipeCard(drink) : "找不到這杯酒譜") +
+        "<p>以上為單杯基本配方，請核對本單需求。</p>" + swapLine(item) +
+        (item.special_request ? `<p class="order-note">備註：${escapeHtml(item.special_request)}</p>` : "");
+    } catch (err) {
+      if (openedItem === item && v === recipeVersion) detail.textContent = err.message;
+    }
+  }
+
+  function clearRecipes() {
+    cache = null;
+    recipeVersion++;
+    if (recipeOpen) renderRecipes();
+    if (dialog.open) quickRecipe(openedItem);
+  }
+
   async function renderRecipes() {
     recipeBody.innerHTML = '<p class="placeholder">載入中…</p>';
+    const v = recipeVersion;
     let drinks;
     try {
-      drinks = await apiGet("/recipes");
+      drinks = await recipes();
+      if (v !== recipeVersion) return;
     } catch (err) {
+      if (v !== recipeVersion) return;
       recipeBody.innerHTML = `<p class="placeholder">酒譜載入失敗：${escapeHtml(err.message)}</p>`;
       return;
     }
@@ -364,81 +494,90 @@ document.addEventListener("DOMContentLoaded", () => {
     if (recipeOpen) await renderRecipes();
   });
 
-  document.body.addEventListener("click", async (e) => {
-    const btn = e.target.closest("button");
-    if (!btn) return;
-    const { groupNext, nextStatus, groupRevert, takeOver } = btn.dataset;
-    if (groupNext === undefined && groupRevert === undefined && takeOver === undefined) return;
-
-    // 卡片剛位移過、或按下去之後位置變了，這一次點擊就不算數
-    const start = nextStatus === "preparing";
-    if (btn.closest(".card-leaving") || starting.has(groupNext ?? groupRevert ?? takeOver)) return;
-    if (!(start ? startGuard : guard).allow(btn)) return;
-
-    // 先把卡片上的桌號與飲料記下來：等一下重繪後這張卡片可能已經不在了，
-    // 成功提示要靠它告訴吧台「剛剛動到的是哪一張」
-    const li = btn.closest("li[data-id]");
-    const label = li
-      ? `${tableLabel(li.dataset.table)} ${li.dataset.summary}`
-      : "";
-
-    // 接單只鎖這張，跨推播重繪仍以訂單 ID 辨認。其他操作沿用原本的鎖。
-    if (start) {
-      starting.add(groupNext);
-      syncStartButtons();
-      try {
-        const actor = await ensureName();
-        if (!actor) return;
-        try {
-          await apiSend("PATCH", `/orders/${groupNext}/status`, { status: nextStatus, actor });
-          showActionToast(`${label} → ${STATUS_LABELS[nextStatus]}`);
-        } catch (err) {
-          showActionToast(`${label} 接單失敗：${err.message}`);
+  // 每張訂單獨立鎖定，選取批次共用相同的狀態 API 和認領規則。
+  async function startOrders(ids) {
+    const pending = ids.filter(id => !busy.has(id));
+    if (!pending.length) return;
+    for (const id of pending) busy.add(id);
+    syncButtons();
+    try {
+      const actor = await ensureName();
+      if (!actor) return;
+      const failures = [];
+      let cursor = 0;
+      async function worker() {
+        while (cursor < pending.length) {
+          const id = pending[cursor++];
+          try {
+            await apiSend("PATCH", `/orders/${id}/status`, { status: "preparing", actor });
+            selected.delete(id);
+          } catch (err) {
+            failures.push(`#${id} ${err.message}`);
+          }
         }
-        await guardedRefresh(refresh);
-      } finally {
-        starting.delete(groupNext);
-        syncStartButtons();
       }
+      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+      const count = pending.length - failures.length;
+      if (count) showActionToast(pending.length === 1
+        ? `#${pending[0]} → ${STATUS_LABELS.preparing}` : `已接 ${count} 張`);
+      if (failures.length) showActionToast("接單失敗：" + failures.join("、"));
+      await guardedRefresh(refresh);
+    } finally {
+      for (const id of pending) busy.delete(id);
+      syncButtons();
+    }
+  }
+
+  batchBtn.onclick = async () => {
+    if (batchRunning) return;
+    batchRunning = true;
+    try {
+      await startOrders([...selected]);
+    } finally {
+      batchRunning = false;
+      syncButtons();
+    }
+  };
+
+  document.body.addEventListener("click", async e => {
+    const btn = e.target.closest("button");
+    if (!btn || btn.closest(".card-leaving")) return;
+    const { recipe, groupNext, nextStatus, groupRevert, takeOver, alsoDeliver } = btn.dataset;
+    if (recipe) {
+      const item = orders.flatMap(o => o.items).find(i => String(i.id) === recipe);
+      if (item) await quickRecipe(item);
       return;
     }
-
-    // 改由我做也要記名字
-    let actor = myName();
-    if (takeOver !== undefined) {
-      actor = await ensureName();
-      if (!actor) return; // 按了取消
+    const id = groupNext ?? groupRevert ?? takeOver;
+    if (!id || busy.has(id)) return;
+    if (nextStatus === "preparing") {
+      if (startGuard.allow(btn)) await startOrders([id]);
+      return;
     }
-
+    if (!guard.allow(btn)) return;
+    const li = btn.closest("li[data-id]");
+    const label = `${tableLabel(li.dataset.table)} ${li.dataset.summary}`;
+    busy.add(id);
+    syncButtons();
+    let completed = false;
     try {
-      await guard.lock(async () => {
-        if (takeOver !== undefined) {
-          await apiSend("PATCH", `/orders/${takeOver}/claim`, { actor });
-          showActionToast(`${label} → 改由 ${actor} 製作`);
-        } else if (groupRevert !== undefined) {
-          // 誤觸要能快速修正，所以不做二次確認
-          const after = await apiSend("PATCH", `/orders/${groupRevert}/revert`,
-                                      { actor: actor || null });
-          showActionToast(`${label} → ${STATUS_LABELS[after.status]}`);
-        } else {
-          await apiSend("PATCH", `/orders/${groupNext}/status`,
-                        { status: nextStatus, actor: actor || null });
-          // 吧台自送：完成之後再推一步到已送達。分兩次呼叫是刻意的，
-          // 狀態流程一步一步走，completed_at 與 delivered_at 都會留下。
-          // 第二步萬一失敗，訂單就停在待送達，服務生頁看得到，不會遺失。
-          let final = nextStatus;
-          if (btn.dataset.alsoDeliver !== undefined) {
-            await apiSend("PATCH", `/orders/${groupNext}/status`,
-                          { status: "delivered", actor: actor || null });
-            final = "delivered";
-          }
-          showActionToast(`${label} → ${STATUS_LABELS[final]}`);
-        }
-        await refresh();
-      });
+      const actor = takeOver ? await ensureName() : myName() || null;
+      if (takeOver && !actor) return;
+      const action = takeOver ? "claim" : groupRevert ? "revert" : "status";
+      let after = await apiSend("PATCH", `/orders/${id}/${action}`,
+                                groupNext ? { status: nextStatus, actor } : { actor });
+      // 吧台座位依舊先完成再送出，分開保留時間戳。
+      if (alsoDeliver !== undefined) {
+        completed = true;
+        after = await apiSend("PATCH", `/orders/${id}/status`, { status: "delivered", actor });
+      }
+      showActionToast(`${label} → ${takeOver ? "改由 " + actor + " 製作" : STATUS_LABELS[after.status]}`);
     } catch (err) {
-      alert(`狀態更新失敗：${err.message}`);
-      await refresh(); // 可能被別台裝置先更新了，重抓一次
+      showActionToast(`${label} ${completed ? "已完成，請核對送達" : "更新失敗"}：${err.message}`);
+    } finally {
+      await guardedRefresh(refresh);
+      busy.delete(id);
+      syncButtons();
     }
   });
 
@@ -453,9 +592,10 @@ document.addEventListener("DOMContentLoaded", () => {
   //   三個參數少一個，吧台就會回到「要按 F5 才看得到新訂單」。規則見 CLAUDE.md。
   connectWebSocket(
     async (msg) => {
+      if (/^(recipe_|drink_|ingredient_deleted|ingredient_metadata)/.test(msg.event)) clearRecipes();
       if (msg.event?.startsWith("order_")) await guardedRefresh(refresh);
     },
-    async () => { await guardedRefresh(refresh); },
+    async () => { clearRecipes(); await guardedRefresh(refresh); },
     refresh
   );
 

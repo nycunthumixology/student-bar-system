@@ -15,7 +15,7 @@ const DELIVER_LABEL = "已送出 🚚";
 const REVERT_LABEL = "↩ 退回製作中";
 
 // 購物車的軟上限：超過這個杯數送出前先問一次。
-// 一杯一張單，按一下就是 N 次下單，誤按的代價比以前高
+// 一杯一張單，一次會建立 N 張單，誤按的代價比以前高
 const CART_WARN_SIZE = 10;
 
 // 本場訂單預設只排這麼多張，其餘點「顯示全部」才展開。
@@ -61,7 +61,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const expandedSettled = new Set(); // 已結清訂單被點開的，重繪後要保持
   let doneOpen = false; // 整個區塊預設收合
 
-  // 浮動提示（超時警報、操作成功）只在吧台頁顯示。
+  // 外場只有操作失敗時才提示。
   // 這一頁畫面本來就滿，左下角的提示會壓到購物車與「已收款並送出」，
   // 所以不呼叫 setupAndonToasts／showActionToast；
   // 超時一律只靠紅色逾時卡片（.overdue）與「已等 N 分」提醒，沒有聲音。
@@ -77,7 +77,30 @@ document.addEventListener("DOMContentLoaded", () => {
     const summary = li.dataset.summary ?? "";
     return `${li.dataset.table ? tableLabel(table) : table.trim()} ${summary}`.trim();
   }
-  const renderDeliverList = createListRenderer(deliverList, guard);
+  const deliveryGuard = createClickGuard(deliverList);
+  const delivering = new Set();
+  const renderDeliverList = createListRenderer(deliverList, {
+    markShifted() {
+      deliveryGuard.markShifted();
+      guard.markShifted();
+    },
+  });
+  function syncDeliveryButtons() {
+    for (const list of [deliverList, doneList, orderList]) {
+      for (const el of list.querySelectorAll("[data-id], [data-order]")) {
+        const pending = delivering.has(el.dataset.id ?? el.dataset.order);
+        for (const button of el.querySelectorAll("button")) {
+          if (pending && !button.disabled) {
+            button.disabled = true;
+            button.dataset.deliveryBusy = "1";
+          } else if (!pending && button.dataset.deliveryBusy) {
+            button.disabled = false;
+            delete button.dataset.deliveryBusy;
+          }
+        }
+      }
+    }
+  }
   const renderDoneList = createListRenderer(doneList, guard);
   const renderOrderList = createListRenderer(orderList, guard, "data-order");
 
@@ -258,6 +281,46 @@ document.addEventListener("DOMContentLoaded", () => {
     return cart.reduce((sum, it) => sum + it.price, 0);
   }
 
+  const check = document.getElementById("cart-check");
+  const recheck = document.getElementById("cart-recheck");
+  let submitting = false;
+  let checkVersion = 0;
+  let checkTimer;
+
+  function cartPayload() {
+    return {
+      table_number: tableSelect.value,
+      items: cart.map(it => ({
+        drink_id: it.drink_id, quantity: 1, expected_price: it.price,
+        special_request: it.special_request, substitutions: swapPayload(it.substitutions),
+      })),
+    };
+  }
+
+  function preflight() {
+    if (submitting) return;
+    const version = ++checkVersion;
+    clearTimeout(checkTimer);
+    submitBtn.disabled = true;
+    recheck.disabled = !cart.length;
+    check.classList.remove("check-error");
+    check.textContent = cart.length ? "正在檢查整車庫存…" : "";
+    if (!cart.length) return;
+    checkTimer = setTimeout(async () => {
+      try {
+        await apiSend("POST", "/orders/preflight", cartPayload());
+        if (version !== checkVersion) return;
+        check.textContent = "庫存足夠，可收款。送出時會再次核對。";
+        submitBtn.disabled = false;
+      } catch (err) {
+        if (version !== checkVersion) return;
+        check.textContent = "請先暫停收款 · " + err.message;
+        check.classList.add("check-error");
+      }
+    }, 160);
+  }
+  recheck.onclick = preflight;
+
   function renderCart() {
     const total = cartTotal();
     cartCount.textContent = cart.length
@@ -269,7 +332,7 @@ document.addEventListener("DOMContentLoaded", () => {
         ? "已收款（金額未定）並送出"
         : `已收款 $${total} 並送出`
       : "已收款並送出";
-    submitBtn.disabled = cart.length === 0;
+    preflight();
     clearBtn.disabled = cart.length === 0;
 
     cartList.innerHTML = cart.length
@@ -298,6 +361,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   addForm.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (submitting) return;
     const drink = availableDrinks.find((d) => String(d.id) === drinkSelect.value);
     if (!drink) return;
 
@@ -344,48 +408,37 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   submitBtn.addEventListener("click", async () => {
-    if (cart.length === 0) return;
-    // 一次點太多杯通常是誤按，送出前確認一下——按下去就是 N 次下單
-    if (cart.length > CART_WARN_SIZE && !confirm(`將建立 ${cart.length} 張單，確定送出？`)) {
-      return;
-    }
+    if (submitting || submitBtn.disabled || !cart.length) return;
+    if (cart.length > CART_WARN_SIZE && !confirm(`將建立 ${cart.length} 張單，確定送出？`)) return;
+    const payload = cartPayload();
+    submitting = true;
+    ++checkVersion;
+    const panel = submitBtn.closest(".panel-order");
+    panel.inert = true;
     submitBtn.disabled = true;
-
-    // 一列一張單，循序送（不並行）：庫存檢查才不會互相搶，
-    // 同一批的 placed_at 與 id 也會連號，吧台頁自然排在一起。
-    const table = tableSelect.value;
-    let done = 0;
-    let failure = null;
-    for (const { drink_id, quantity, special_request, substitutions } of cart) {
-      try {
-        await apiSend("POST", "/orders", {
-          table_number: table,
-          items: [{
-            drink_id, quantity, special_request,
-            substitutions: swapPayload(substitutions),
-          }],
-        });
-        done += 1;
-      } catch (err) {
-        failure = err.message;
-        break; // 庫存不足之後的杯多半也會失敗，停下來讓服務生決定
-      }
+    check.textContent = "整批送出中…";
+    let failure;
+    try {
+      await apiSend("POST", "/orders/batch", payload);
+      cart = [];
+    } catch (err) {
+      failure = err;
+    } finally {
+      submitting = false;
+      panel.inert = false;
     }
-
-    // 成立的已經寫進資料庫了，從購物車拿掉；失敗的那杯和後面的留著
-    cart = cart.slice(done);
-    renderCart();
-    await refreshOrders();
-
-    if (failure !== null) {
-      alert(
-        `已成立 ${done} 杯。\n` +
-          `第 ${done + 1} 杯失敗：${failure}\n\n` +
-          `失敗的那杯和後面 ${cart.length - 1} 杯留在購物車裡，` +
-          "可以修改後重送，或移除不要的。"
-      );
+    if (failure) {
+      // 網路中斷有可能發生在伺服器提交之後，不自動重送。
+      check.classList.add("check-error");
+      check.textContent = failure.status >= 400 && failure.status < 500
+        ? `本批未成立，請核對收款與品項。 ${failure.message}`
+        : "送單結果未確認，請先核對本場訂單，避免重複收款或送單。";
+      recheck.disabled = false;
+    } else {
+      renderCart();
+      check.textContent = `已送出 ${payload.items.length} 杯 · ${tableLabel(payload.table_number)}`;
     }
-    submitBtn.disabled = cart.length === 0;
+    await guardedRefresh(refreshOrders);
   });
 
   // ---------------- 延後出酒 ----------------
@@ -699,22 +752,22 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!btn) return;
     const { groupNext, nextStatus, groupRevert } = btn.dataset;
     if (groupNext === undefined && groupRevert === undefined) return;
-    if (!guard.allow(btn)) return; // 卡片剛位移過，這一次不算數
-
+    const id = groupNext ?? groupRevert;
+    if (delivering.has(id) || btn.closest(".card-leaving") || !deliveryGuard.allow(btn)) return;
+    delivering.add(id);
+    syncDeliveryButtons();
     try {
-      await guard.lock(async () => {
-        if (groupRevert !== undefined) {
-          // 誤觸要能快速修正，所以不做二次確認
-          await apiSend("PATCH", `/orders/${groupRevert}/revert`, { actor: WAITER });
-        } else {
-          await apiSend("PATCH", `/orders/${groupNext}/status`,
-                        { status: nextStatus, actor: WAITER });
-        }
-        await refreshOrders();
-      });
+      if (groupRevert) {
+        await apiSend("PATCH", `/orders/${id}/revert`, { actor: WAITER });
+      } else {
+        await apiSend("PATCH", `/orders/${id}/status`, { status: nextStatus, actor: WAITER });
+      }
     } catch (err) {
-      alert(`狀態更新失敗：${err.message}`);
-      await refreshOrders(); // 可能被別台裝置先更新了，重抓一次
+      showActionToast(`${cardLabel(btn)} 更新失敗：${err.message}`);
+    } finally {
+      await guardedRefresh(refreshOrders);
+      delivering.delete(id);
+      syncDeliveryButtons();
     }
   });
 
@@ -922,11 +975,16 @@ document.addEventListener("DOMContentLoaded", () => {
       </div>`;
   }
 
-  async function refreshOrders() {
+  let requested = 0;
+  let rendered = 0;
+  const refreshOrders = coalescedRefresh(async () => {
+    const version = ++requested;
     // business_day=true：本營業日的單，外加任何還沒結清的。
     // 營業日的切點（凌晨 5 點）由後端算，前端不碰瀏覽器時間——
     // 裝置時鐘跑掉也不會看到錯的清單。
     const orders = await apiGet("/orders?business_day=true");
+    if (version < rendered) return;
+    rendered = version;
     // 延後到點自動恢復時重畫（標籤拿掉、開始計時、按鈕換回「延後」）
     scheduleResumeRefresh(orders, refreshOrders);
     // 待送達永遠要更新：服務生在改單時，吧台可能正好完成了另一張
@@ -934,6 +992,7 @@ document.addEventListener("DOMContentLoaded", () => {
     renderDone(orders);
     // 下方清單在編輯中不重繪，避免使用者打到一半的內容被蓋掉
     if (editingId !== null) {
+      syncDeliveryButtons();
       pendingRefresh = true;
       return;
     }
@@ -975,8 +1034,9 @@ document.addEventListener("DOMContentLoaded", () => {
         : '<li class="placeholder">尚無訂單</li>',
       new Set(shown.map((o) => String(o.id)))
     );
+    syncDeliveryButtons();
     updateTotalWait();
-  }
+  });
 
   async function openEditor(id) {
     const order = await apiGet(`/orders/${id}`);
@@ -1124,6 +1184,7 @@ document.addEventListener("DOMContentLoaded", () => {
     async (msg) => {
       if (msg.event?.startsWith("order_")) await guardedRefresh(refreshOrders);
       if (msg.event?.startsWith("drink_")) await guardedRefresh(loadDrinks);
+      if (cart.length && /^(drink_|ingredient_|recipe_|substitute_)/.test(msg.event)) preflight();
       if (["ingredient_", "recipe_", "substitute_"].some((p) => msg.event?.startsWith(p))) {
         await guardedRefresh(loadSwapOptions);
       }

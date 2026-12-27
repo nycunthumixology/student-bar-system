@@ -58,7 +58,7 @@ def options(db: Connection, drink_id: int | None = None) -> dict[int, list[dict]
     return result
 
 
-def resolve(db: Connection, drink_id: int, requested) -> list[dict]:
+def resolve(db: Connection, drink_id: int, requested, *, choices=None) -> list[dict]:
     """驗證這杯的換酒要求，回傳要存的紀錄（含名稱與用量快照）。
 
     requested 是 SubstitutionIn 的列表。不合規則的一律 400，不相信前端：
@@ -67,15 +67,17 @@ def resolve(db: Connection, drink_id: int, requested) -> list[dict]:
     """
     if not requested:
         return []
-    if not substitutions_ready(db):
+    if choices is None and not substitutions_ready(db):
         raise HTTPException(
             status_code=503,
             detail="資料庫還沒有換酒的資料表，請先執行 init_db.py",
         )
+    if choices is None:
+        choices = options(db, drink_id)
     seen: set[int] = set()
     allowed = {
         (slot["from_ingredient_id"], opt["id"]): (slot, opt)
-        for slot in options(db, drink_id).get(drink_id, [])
+        for slot in choices.get(drink_id, [])
         for opt in slot["options"]
     }
     resolved = []
