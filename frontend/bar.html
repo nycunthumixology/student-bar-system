@@ -39,18 +39,31 @@
 
   <!-- 訂單佇列；Andon 超時門檻見 common.js。
        吧台只管到「完成製作」為止，送酒與待送達超時都歸服務生頁負責 -->
-  <main class="layout-two-col">
+  <dialog id="quick-recipe" class="staff-dialog" aria-label="查看酒譜">
+    <form method="dialog"><button class="btn btn-small btn-ghost">關閉</button></form>
+    <div id="quick-recipe-body"></div>
+  </dialog>
+  <main class="layout-two-col bar-board">
     <section class="panel queue-col" data-status="new">
       <h2>🆕 新訂單 <small>逾 20 分未開始</small></h2>
+      <div class="bar-tools">
+        <button class="btn btn-small btn-ghost" id="select-orders">全選未延後</button>
+        <button class="btn btn-small btn-primary" id="start-batch" disabled>接單（0）</button>
+      </div>
+      <div id="drink-totals" aria-label="待接單杯數，不含延後"></div>
       <ul id="queue-new" class="order-queue"></ul>
     </section>
     <section class="panel queue-col" data-status="preparing">
       <h2>🔧 製作中 <small>逾 10 分未完成</small></h2>
+      <div class="bar-tools">
+        <button class="btn btn-small btn-ghost" id="only-mine" aria-pressed="false">只看我的</button>
+        <span id="mine-count"></span>
+      </div>
       <ul id="queue-preparing" class="order-queue"></ul>
     </section>
   </main>
 
-  <!-- 酒譜：只讀，預設收合。點開才抓資料，每次點開都重抓，
+  <!-- 酒譜：只讀，預設收合。點開才抓資料，接收配方異動後更新，
        經理剛改過配方也看得到最新的 -->
   <main class="layout-one-col">
     <section class="panel recipe-panel">

@@ -167,6 +167,8 @@ async def update_ingredient(
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="原料名稱已存在")
+    if "name" in fields or "unit" in fields:
+        await manager.broadcast({"event": "ingredient_metadata", "ingredient_id": ingredient_id})
     await inventory.broadcast_stock_events(db, manager, [ingredient_id])
     return _get_or_404(db, ingredient_id)
 
