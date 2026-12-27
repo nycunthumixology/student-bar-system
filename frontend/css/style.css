@@ -1081,6 +1081,7 @@ form select, .field select, .edit-item select, .edit-form select,
 .pick { cursor: pointer; padding: .35rem .25rem; font-size: .85rem; }
 .pick input { width: 20px; height: 20px; accent-color: var(--primary-fill); }
 #queue-new li.picked { box-shadow: inset 0 0 0 2px var(--primary); }
+#queue-new li.picked:not(.overdue) { background: var(--tint-blue); }
 .recipe-link {
   font: inherit; cursor: pointer; text-align: left; border: 0;
   background: transparent; text-decoration: underline; text-underline-offset: 3px;

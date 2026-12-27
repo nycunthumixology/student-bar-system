@@ -101,6 +101,13 @@ document.addEventListener("DOMContentLoaded", () => {
     else for (const id of eligible) if (!busy.has(id)) selected.add(id);
     syncButtons();
   };
+  // 卡片空白處與桌號沿用勾選框的切換流程。標籤會自行觸發勾選，不重複處理。
+  queues.new.addEventListener("click", e => {
+    if (e.target.closest("label, input, button, a, .card-leaving")) return;
+    const card = e.target.closest("li[data-id]");
+    if (!card || busy.has(card.dataset.id)) return;
+    card.querySelector("input[data-select]:enabled")?.click();
+  });
   queues.new.onchange = e => {
     const id = e.target.dataset.select;
     if (!id || busy.has(id)) return;

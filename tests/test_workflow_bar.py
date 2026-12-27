@@ -53,3 +53,33 @@ def test_batch_filter_recipe_and_rapid_completion(browser, server):
         assert server.http.get(f"/api/orders/{ids[1]}").json()["status"] == "completed"
     finally:
         page.close()
+
+
+def test_select_card_by_tap_without_triggering_other_actions(browser, server):
+    page = browser.new_page(viewport={"width": 375, "height": 812}, has_touch=True)
+    try:
+        key = server.new_order("7")
+        page.add_init_script("localStorage.setItem('bar_staff_name', '甲')")
+        screen = Screen(page, "bar", server.base)
+        screen.open()
+        screen.wait_card(key, PUSH_MS, "新訂單沒有出現")
+        card = page.locator(f'#queue-new li[data-id="{key}"]')
+        check = card.locator("input[data-select]")
+        card.tap(position={"x": 5, "y": 5})
+        assert check.is_checked()
+        assert page.locator("#start-batch").inner_text() == "接單（1）"
+        card.locator(".recipe-link").tap()
+        page.locator("#quick-recipe button").tap()
+        assert check.is_checked()
+        card.locator(".card-head strong").tap()
+        assert not check.is_checked()
+        card.locator("label.pick").tap()
+        assert check.is_checked()
+        check.tap()
+        assert not check.is_checked()
+        assert server.http.get(f"/api/orders/{key}").json()["status"] == "new"
+        with page.expect_response(lambda r: r.url.endswith(f"/{key}/status"), timeout=PUSH_MS):
+            card.locator("button[data-group-next]").tap()
+        assert page.locator("#start-batch").is_disabled()
+    finally:
+        page.close()
