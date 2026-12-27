@@ -284,6 +284,75 @@ def screen(request, browser, server):
 # ---------------------------------------------------------------------------
 # 測試
 # ---------------------------------------------------------------------------
+def test_bar_can_start_other_orders_before_reply(browser, server):
+    """第一張 PATCH 卡住，第二張照常進製作中。重繪後第一張仍只能送一次。"""
+    ids = [server.new_order(str(t)) for t in (6, 7, 8)]
+    page = browser.new_page(viewport={"width": 1300, "height": 900})
+    try:
+        page.add_init_script("localStorage.setItem('bar_staff_name', 'TestBar')")
+        bar = Screen(page, "bar", server.base)
+        bar.open()
+        bar.wait_card(ids[-1], PUSH_MS, "初始訂單未顯示")
+        page.wait_for_timeout(350)  # 首次載入的位移保護
+        page.evaluate("""id => {
+            const send = window.fetch;
+            const gate = new Promise(resolve => window.releaseStart = resolve);
+            window.starts = [];
+            window.fetch = async (url, opts) => {
+                if (opts?.method === 'PATCH') {
+                    window.starts.push(url);
+                    if (url.endsWith('/' + id + '/status')) await gate;
+                }
+                return send(url, opts);
+            };
+        }""", ids[0])
+
+        def button(i):
+            return page.locator(f'#queue-new button[data-group-next="{ids[i]}"]')
+
+        def preparing(i):
+            page.locator(f'#queue-preparing li[data-id="{ids[i]}"]').wait_for(timeout=PUSH_MS)
+
+        button(0).click()
+        button(1).click()
+        preparing(1)
+        assert button(0).is_disabled()
+        button(0).evaluate("b => b.dispatchEvent(new MouseEvent('click', {bubbles:true}))")
+        button(2).click()
+        preparing(2)
+        page.evaluate("releaseStart()")
+        preparing(0)
+        assert page.evaluate("window.starts") == [f"/api/orders/{i}/status" for i in ids]
+        for i in ids:
+            assert server.http.get(f"/api/orders/{i}").json()["claimed_by"] == "TestBar"
+    finally:
+        page.close()
+
+
+def test_bar_start_retry_after_failure(browser, server):
+    """失敗後可重試，並確認新單仍然由推播送進來。"""
+    order = server.new_order("9")
+    page = browser.new_page()
+    try:
+        page.add_init_script("localStorage.setItem('bar_staff_name', 'TestBar')")
+        bar = Screen(page, "bar", server.base)
+        bar.open()
+        bar.wait_card(order, PUSH_MS, "初始訂單未顯示")
+        page.wait_for_timeout(350)
+        page.route(f"**/api/orders/{order}/status",
+                   lambda route: route.fulfill(status=409, json={"detail": "測試衝突"}), times=1)
+        btn = page.locator(f'#queue-new button[data-group-next="{order}"]')
+        btn.click()
+        page.get_by_text(re.compile("測試衝突")).first.wait_for(timeout=PUSH_MS)
+        btn.click(timeout=PUSH_MS)
+        page.locator(f'#queue-preparing li[data-id="{order}"]').wait_for(timeout=PUSH_MS)
+        new = server.new_order("10")
+        bar.wait_card(new, PUSH_MS, "接單重試後未收到新單")
+        assert bar.pushed(new)
+    finally:
+        page.close()
+
+
 def test_push_shows_new_order_without_reload(screen, server):
     """一切正常時：別台裝置下單，這一頁 2 秒內自己出現。
 

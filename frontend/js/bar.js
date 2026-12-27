@@ -34,9 +34,26 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const showAndon = setupAndonToasts();
   // 防誤動：重繪會讓卡片往上跳，手指按下去和放開時可能不是同一張單
-  const guard = createClickGuard();
+  const guard = createClickGuard(queues.preparing);
+  // 製作中欄位增加卡片，不會移動新訂單，不該擋下一次接單。
+  // 反過來新訂單位移時，窄螢幕下方的製作中欄位也可能跟著動。
+  const startGuard = createClickGuard(queues.new);
+  const starting = new Set();
+  function syncStartButtons() {
+    for (const btn of queues.new.querySelectorAll("button[data-group-next]")) {
+      const pending = starting.has(btn.dataset.groupNext);
+      btn.disabled = pending || !!btn.closest(".card-leaving");
+      const label = pending ? "接單中…" : NEXT_LABEL.new;
+      if (btn.textContent.trim() !== label) btn.textContent = label;
+    }
+  }
   const renderQueue = {
-    new: createListRenderer(queues.new, guard),
+    new: createListRenderer(queues.new, {
+      markShifted() {
+        startGuard.markShifted();
+        guard.markShifted();
+      },
+    }),
     preparing: createListRenderer(queues.preparing, guard),
   };
 
@@ -239,10 +256,37 @@ document.addEventListener("DOMContentLoaded", () => {
       .forEach(renderTotalWait);
   }
 
+  // 重繪會替換整張卡片。按住下一張的瞬間若收到推播，等 click 後再畫，
+  // 避免 pointerdown 和 pointerup 落在兩個 DOM 節點而漏接。長按也不能卡住刷新。
+  let press = null;
+  queues.new.addEventListener("pointerdown", (event) => {
+    if (!event.target.closest("button[data-group-next]")) return;
+    const current = new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        document.removeEventListener("pointerup", finish, true);
+        document.removeEventListener("pointercancel", finish, true);
+        setTimeout(resolve, 0);
+      };
+      const timer = setTimeout(finish, 400);
+      document.addEventListener("pointerup", finish, true);
+      document.addEventListener("pointercancel", finish, true);
+    });
+    press = current;
+    current.then(() => { if (press === current) press = null; });
+  });
+
+  let requested = 0;
+  let rendered = 0;
   async function refresh() {
+    const version = ++requested;
     // 新訂單／製作中不加日期條件，跨午夜還沒做完的訂單才不會從佇列消失。
     // 只拿已付款的單：客人在櫃檯付完錢才點單，沒收到錢的不該開始調。
     const orders = await apiGet("/orders?payment_status=paid");
+    if (press) await press;
+    // 推播、接單回覆和輪詢可能同時到達，舊回應不能蓋掉已畫出的新清單。
+    if (version < rendered) return;
+    rendered = version;
     for (const status of Object.keys(queues)) {
       // 後端已經濾過一次，這裡再濾一次當第二道防線
       const items = orders.filter(
@@ -259,6 +303,7 @@ document.addEventListener("DOMContentLoaded", () => {
         new Set(items.map((o) => String(o.id)))
       );
     }
+    syncStartButtons();
     updateAndon();
     updateTotalWait();
     // 延後到點自動恢復：拿掉延後標籤、開始計時、重新排序
@@ -326,7 +371,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (groupNext === undefined && groupRevert === undefined && takeOver === undefined) return;
 
     // 卡片剛位移過、或按下去之後位置變了，這一次點擊就不算數
-    if (!guard.allow(btn)) return;
+    const start = nextStatus === "preparing";
+    if (btn.closest(".card-leaving") || starting.has(groupNext ?? groupRevert ?? takeOver)) return;
+    if (!(start ? startGuard : guard).allow(btn)) return;
 
     // 先把卡片上的桌號與飲料記下來：等一下重繪後這張卡片可能已經不在了，
     // 成功提示要靠它告訴吧台「剛剛動到的是哪一張」
@@ -335,9 +382,30 @@ document.addEventListener("DOMContentLoaded", () => {
       ? `${tableLabel(li.dataset.table)} ${li.dataset.summary}`
       : "";
 
-    // 開始製作與改由我做要記名字：還沒選就先跳出選名字的視窗，選完再繼續
+    // 接單只鎖這張，跨推播重繪仍以訂單 ID 辨認。其他操作沿用原本的鎖。
+    if (start) {
+      starting.add(groupNext);
+      syncStartButtons();
+      try {
+        const actor = await ensureName();
+        if (!actor) return;
+        try {
+          await apiSend("PATCH", `/orders/${groupNext}/status`, { status: nextStatus, actor });
+          showActionToast(`${label} → ${STATUS_LABELS[nextStatus]}`);
+        } catch (err) {
+          showActionToast(`${label} 接單失敗：${err.message}`);
+        }
+        await guardedRefresh(refresh);
+      } finally {
+        starting.delete(groupNext);
+        syncStartButtons();
+      }
+      return;
+    }
+
+    // 改由我做也要記名字
     let actor = myName();
-    if (nextStatus === "preparing" || takeOver !== undefined) {
+    if (takeOver !== undefined) {
       actor = await ensureName();
       if (!actor) return; // 按了取消
     }
