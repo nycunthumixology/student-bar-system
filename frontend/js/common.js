@@ -283,6 +283,7 @@ function createClickGuard(root = document) {
 function createListRenderer(listEl, guard, idAttr = "data-id") {
   const leaving = new Map(); // id -> {html, index, expires}
   let lastHtml = null;
+  const sources = new WeakMap();
 
   // 這個清單裡的「卡片」。placeholder 與「顯示全部」那一列沒有 idAttr，
   // 算位置時不能把它們算進去，插回去也不能壓到它們。
@@ -317,7 +318,7 @@ function createListRenderer(listEl, guard, idAttr = "data-id") {
   }
 
   function render(html, ids) {
-    if (html === lastHtml && !leaving.size) return; // 情況 1
+    if (html === lastHtml) return; // 情況 1
     const before = snapshot(); // 動 DOM 之前先量
     lastHtml = html;
 
@@ -336,7 +337,33 @@ function createListRenderer(listEl, guard, idAttr = "data-id") {
       }
     });
 
-    listEl.innerHTML = html;
+    // 以訂單 ID 對照原始卡片，保留沒有變動的節點、焦點、選取與計時狀態。
+    // 先移除已離開的節點，避免前一張消失時把後面每一張都重新插入。
+    const existing = new Map();
+    for (const el of [...listEl.children]) {
+      const key = el.getAttribute(idAttr);
+      if (ids.has(key) && !el.classList.contains("card-leaving")) existing.set(key, el);
+      else el.remove();
+    }
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    let cursor = listEl.firstElementChild;
+    for (const fresh of [...template.content.children]) {
+      const key = fresh.getAttribute(idAttr);
+      const old = existing.get(key);
+      const source = fresh.outerHTML;
+      let node = old;
+      if (!old || sources.get(old) !== source) {
+        node = fresh;
+        sources.set(node, source);
+        if (old) {
+          if (cursor === old) cursor = node;
+          old.replaceWith(node);
+        }
+      }
+      if (node !== cursor) listEl.insertBefore(node, cursor);
+      cursor = node.nextElementSibling;
+    }
 
     // 由小到大插回去：先插前面的，後面的 index 才不會被自己擠掉
     const now = Date.now();
@@ -360,6 +387,7 @@ function createListRenderer(listEl, guard, idAttr = "data-id") {
         continue;
       }
       node.classList.add("card-leaving");
+      node.inert = true;
       // 插在原本那個位置的卡片前面；超過長度就接在最後一張卡片後面。
       // 用卡片當定位點，placeholder 與「顯示全部」那一列不會被插到中間。
       if (item.index < here.length) here[item.index].before(node);
@@ -367,7 +395,7 @@ function createListRenderer(listEl, guard, idAttr = "data-id") {
       else listEl.prepend(node);
 
       setTimeout(() => {
-        if (Date.now() >= item.expires) leaving.delete(id);
+        if (leaving.get(id) === item) leaving.delete(id);
         if (!node.isConnected) return; // 已經被後來的重繪換掉了，位置沒有變動
         node.remove();
         // 灰卡消失的這一刻，後面的卡片才真的往上補位——和重繪造成的位移
@@ -392,6 +420,12 @@ function createListRenderer(listEl, guard, idAttr = "data-id") {
   // 要呼叫這個。不然 lastHtml 還停在被改之前的樣子，下一次重繪如果算出
   // 一模一樣的 html，就會走「情況 1：什麼都不做」的捷徑——外面改的東西
   // 留在畫面上清不掉。
+  render.reset = () => {
+    leaving.clear();
+    listEl.replaceChildren();
+    lastHtml = null;
+    guard.markShifted();
+  };
   render.invalidate = () => {
     lastHtml = null;
   };
@@ -522,6 +556,20 @@ async function apiGet(path) {
   return res.json();
 }
 
+// 同一小段時間內的推播與操作回覆共用一次 GET。請求送出之後的新事件另抓。
+function coalescedRefresh(load) {
+  let waiting;
+  return () => {
+    if (!waiting) {
+      waiting = new Promise((resolve) => setTimeout(resolve, 25)).then(() => {
+        waiting = null;
+        return load();
+      });
+    }
+    return waiting;
+  };
+}
+
 async function apiSend(method, path, body) {
   const res = await fetch(`${API_BASE}${path}`, {
     method,
@@ -531,7 +579,7 @@ async function apiSend(method, path, body) {
   if (!res.ok) {
     let detail = `${res.status}`;
     try { detail = (await res.json()).detail ?? detail; } catch (_) {}
-    throw new Error(detail);
+    throw Object.assign(new Error(detail), { status: res.status });
   }
   if (res.status === 204) return null;
   return res.json();
