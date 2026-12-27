@@ -56,7 +56,9 @@
           <li class="placeholder">還沒加入任何品項</li>
         </ul>
         <!-- 送出與清空放在清單右下角，離「加入訂單」夠遠，避免誤觸 -->
+        <p id="cart-check" role="status"></p>
         <div class="cart-actions">
+          <button id="cart-recheck" class="btn btn-small btn-ghost" disabled>重新檢查</button>
           <button id="cart-clear" class="btn btn-small btn-ghost" disabled>清空</button>
           <!-- 按鈕文字由 waiter.js 依購物車金額改寫成「已收款 $N 並送出」 -->
           <button id="cart-submit" class="btn btn-action btn-primary" disabled>已收款並送出</button>

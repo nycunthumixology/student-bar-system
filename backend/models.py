@@ -197,3 +197,12 @@ class DayDeleteIn(BaseModel):
 
     confirm_date: str  # 使用者手動輸入的日期，要和網址上的營業日一樣
     restock: bool      # True：測試資料，加回庫存；False：真實營業資料，只刪紀錄
+
+
+class CartItem(OrderItemIn):
+    expected_price: int | None = None
+
+
+class Cart(BaseModel):
+    table_number: TableNumber
+    items: list[CartItem]

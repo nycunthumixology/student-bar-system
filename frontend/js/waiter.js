@@ -15,7 +15,7 @@ const DELIVER_LABEL = "已送出 🚚";
 const REVERT_LABEL = "↩ 退回製作中";
 
 // 購物車的軟上限：超過這個杯數送出前先問一次。
-// 一杯一張單，按一下就是 N 次下單，誤按的代價比以前高
+// 一杯一張單，一次會建立 N 張單，誤按的代價比以前高
 const CART_WARN_SIZE = 10;
 
 // 本場訂單預設只排這麼多張，其餘點「顯示全部」才展開。
@@ -258,6 +258,46 @@ document.addEventListener("DOMContentLoaded", () => {
     return cart.reduce((sum, it) => sum + it.price, 0);
   }
 
+  const check = document.getElementById("cart-check");
+  const recheck = document.getElementById("cart-recheck");
+  let submitting = false;
+  let checkVersion = 0;
+  let checkTimer;
+
+  function cartPayload() {
+    return {
+      table_number: tableSelect.value,
+      items: cart.map(it => ({
+        drink_id: it.drink_id, quantity: 1, expected_price: it.price,
+        special_request: it.special_request, substitutions: swapPayload(it.substitutions),
+      })),
+    };
+  }
+
+  function preflight() {
+    if (submitting) return;
+    const version = ++checkVersion;
+    clearTimeout(checkTimer);
+    submitBtn.disabled = true;
+    recheck.disabled = !cart.length;
+    check.classList.remove("check-error");
+    check.textContent = cart.length ? "正在檢查整車庫存…" : "";
+    if (!cart.length) return;
+    checkTimer = setTimeout(async () => {
+      try {
+        await apiSend("POST", "/orders/preflight", cartPayload());
+        if (version !== checkVersion) return;
+        check.textContent = "庫存足夠，可收款。送出時會再次核對。";
+        submitBtn.disabled = false;
+      } catch (err) {
+        if (version !== checkVersion) return;
+        check.textContent = "請先暫停收款 · " + err.message;
+        check.classList.add("check-error");
+      }
+    }, 160);
+  }
+  recheck.onclick = preflight;
+
   function renderCart() {
     const total = cartTotal();
     cartCount.textContent = cart.length
@@ -269,7 +309,7 @@ document.addEventListener("DOMContentLoaded", () => {
         ? "已收款（金額未定）並送出"
         : `已收款 $${total} 並送出`
       : "已收款並送出";
-    submitBtn.disabled = cart.length === 0;
+    preflight();
     clearBtn.disabled = cart.length === 0;
 
     cartList.innerHTML = cart.length
@@ -298,6 +338,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   addForm.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (submitting) return;
     const drink = availableDrinks.find((d) => String(d.id) === drinkSelect.value);
     if (!drink) return;
 
@@ -344,48 +385,37 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   submitBtn.addEventListener("click", async () => {
-    if (cart.length === 0) return;
-    // 一次點太多杯通常是誤按，送出前確認一下——按下去就是 N 次下單
-    if (cart.length > CART_WARN_SIZE && !confirm(`將建立 ${cart.length} 張單，確定送出？`)) {
-      return;
-    }
+    if (submitting || submitBtn.disabled || !cart.length) return;
+    if (cart.length > CART_WARN_SIZE && !confirm(`將建立 ${cart.length} 張單，確定送出？`)) return;
+    const payload = cartPayload();
+    submitting = true;
+    ++checkVersion;
+    const panel = submitBtn.closest(".panel-order");
+    panel.inert = true;
     submitBtn.disabled = true;
-
-    // 一列一張單，循序送（不並行）：庫存檢查才不會互相搶，
-    // 同一批的 placed_at 與 id 也會連號，吧台頁自然排在一起。
-    const table = tableSelect.value;
-    let done = 0;
-    let failure = null;
-    for (const { drink_id, quantity, special_request, substitutions } of cart) {
-      try {
-        await apiSend("POST", "/orders", {
-          table_number: table,
-          items: [{
-            drink_id, quantity, special_request,
-            substitutions: swapPayload(substitutions),
-          }],
-        });
-        done += 1;
-      } catch (err) {
-        failure = err.message;
-        break; // 庫存不足之後的杯多半也會失敗，停下來讓服務生決定
-      }
+    check.textContent = "整批送出中…";
+    let failure;
+    try {
+      await apiSend("POST", "/orders/batch", payload);
+      cart = [];
+    } catch (err) {
+      failure = err;
+    } finally {
+      submitting = false;
+      panel.inert = false;
     }
-
-    // 成立的已經寫進資料庫了，從購物車拿掉；失敗的那杯和後面的留著
-    cart = cart.slice(done);
-    renderCart();
-    await refreshOrders();
-
-    if (failure !== null) {
-      alert(
-        `已成立 ${done} 杯。\n` +
-          `第 ${done + 1} 杯失敗：${failure}\n\n` +
-          `失敗的那杯和後面 ${cart.length - 1} 杯留在購物車裡，` +
-          "可以修改後重送，或移除不要的。"
-      );
+    if (failure) {
+      // 網路中斷有可能發生在伺服器提交之後，不自動重送。
+      check.classList.add("check-error");
+      check.textContent = failure.status >= 400 && failure.status < 500
+        ? `本批未成立，請核對收款與品項。 ${failure.message}`
+        : "送單結果未確認，請先核對本場訂單，避免重複收款或送單。";
+      recheck.disabled = false;
+    } else {
+      renderCart();
+      check.textContent = `已送出 ${payload.items.length} 杯 · ${tableLabel(payload.table_number)}`;
     }
-    submitBtn.disabled = cart.length === 0;
+    await guardedRefresh(refreshOrders);
   });
 
   // ---------------- 延後出酒 ----------------
@@ -1124,6 +1154,7 @@ document.addEventListener("DOMContentLoaded", () => {
     async (msg) => {
       if (msg.event?.startsWith("order_")) await guardedRefresh(refreshOrders);
       if (msg.event?.startsWith("drink_")) await guardedRefresh(loadDrinks);
+      if (cart.length && /^(drink_|ingredient_|recipe_|substitute_)/.test(msg.event)) preflight();
       if (["ingredient_", "recipe_", "substitute_"].some((p) => msg.event?.startsWith(p))) {
         await guardedRefresh(loadSwapOptions);
       }

@@ -1065,3 +1065,7 @@ form select, .field select, .edit-item select, .edit-form select,
 /* 修改訂單那一列的欄位高度一起對齊（原本 select 比 input 高 2px） */
 .edit-item select, .edit-item input { height: 2.25rem; }
 .stock-input { height: 1.875rem; }
+
+#cart-check { margin: .55rem 0; font-size: .9rem; color: var(--success); }
+#cart-check.check-error { color: var(--danger); }
+.cart-actions { flex-wrap: wrap; }

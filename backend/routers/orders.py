@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from backend import delays, inventory, order_log, substitutions
+from backend import cart, delays, inventory, order_log, substitutions
 from backend.business_day import TODAY_SQL, business_date_sql
 from backend.database import (
     claim_ready, engine,
@@ -22,7 +22,7 @@ from backend.database import (
     table_exists,
 )
 from backend.models import (
-    ActorIn,
+    ActorIn, Cart,
     DelayIn,
     OrderCreate,
     OrderEdit,
@@ -304,6 +304,25 @@ def _restore_items(
             inventory.restore_item(db, item, group_id=group_id, ledger=ledger, note=note)
         )
     return list(dict.fromkeys(restored))
+
+
+@router.post("/preflight")
+def check_cart(payload: Cart, db: Connection = Depends(get_db)):
+    cups, _, _ = cart.plan(db, payload)
+    return {"cups": len(cups)}
+
+
+def _submit_cart(payload):
+    with engine.begin() as db:
+        return cart.submit(db, payload)
+
+
+@router.post("/batch", status_code=201)
+async def submit_cart(payload: Cart):
+    ids, affected = await asyncio.to_thread(_submit_cart, payload)
+    await manager.broadcast({"event": "order_batch_created", "group_ids": ids})
+    await inventory.notify_stock(manager, affected)
+    return {"group_ids": ids}
 
 
 @router.post("", status_code=201)
