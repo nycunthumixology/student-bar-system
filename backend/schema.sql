@@ -257,3 +257,28 @@ CREATE TABLE IF NOT EXISTS order_delays (
 );
 
 CREATE INDEX IF NOT EXISTS idx_delays_group ON order_delays (group_id);
+
+-- 登入資料與名單分開。舊名字在設定個人密碼前不能登入。
+CREATE TABLE IF NOT EXISTS staff_credentials (
+    staff_id INTEGER PRIMARY KEY REFERENCES staff(id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL,
+    is_admin BOOLEAN NOT NULL DEFAULT FALSE,
+    failures INTEGER NOT NULL DEFAULT 0,
+    locked_until TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS staff_sessions (
+    digest TEXT PRIMARY KEY,
+    staff_id INTEGER NOT NULL REFERENCES staff_credentials(staff_id) ON DELETE CASCADE,
+    expires TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS staff_session_owner ON staff_sessions(staff_id);
+
+ALTER TABLE staff_credentials ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS admin_transfers (
+    id BIGSERIAL PRIMARY KEY,
+    previous_id INTEGER NOT NULL,
+    previous_name TEXT NOT NULL,
+    successor_id INTEGER NOT NULL,
+    successor_name TEXT NOT NULL,
+    transferred_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

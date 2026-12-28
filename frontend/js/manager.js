@@ -269,14 +269,60 @@ document.addEventListener("DOMContentLoaded", () => {
       ? staff.map((s) => `
           <li class="group-item ${s.active ? "" : "staff-inactive"}">
             <strong>${escapeHtml(s.name)}</strong>
-            <span class="group-members">${s.active ? "啟用中" : "已停用（不出現在吧台選單）"}</span>
+            <span class="group-members">${s.active ? "啟用中" : "已停用"}</span>
+            ${s.is_admin ? "<strong>管理員</strong>" : `
+            ${s.active && s.configured ? s.verified
+              ? `<button class="btn btn-small btn-ghost" data-transfer="${s.id}" data-name="${escapeHtml(s.name)}">移交管理員</button>`
+              : "<small>請先用目前的密碼登入一次，再重新整理後台</small>" : ""}
+            <button class="btn btn-small btn-ghost" data-password="${s.id}" data-name="${escapeHtml(s.name)}"
+              ${s.active ? "" : "disabled"}>${s.configured ? "重設密碼" : "設定密碼"}</button>
             <button class="btn btn-small btn-ghost" data-staff-toggle="${s.id}"
                     data-active="${s.active}">${s.active ? "停用" : "重新啟用"}</button>
             <button class="btn btn-small btn-danger" data-staff-delete="${s.id}"
-                    data-name="${escapeHtml(s.name)}">刪除</button>
+                    data-name="${escapeHtml(s.name)}">刪除</button>`}
           </li>`).join("")
       : '<li class="placeholder">還沒有任何名字</li>';
   }
+
+  const historyBox = document.getElementById("transfer-history");
+  historyBox.parentElement.ontoggle = async () => {
+    if (!historyBox.parentElement.open) return;
+    try {
+      const records = await apiGet("/auth/transfers");
+      historyBox.textContent = records.length ? "" : "尚無交接紀錄";
+      for (const row of records) {
+        const li = document.createElement("li");
+        li.textContent = new Date(row.transferred_at).toLocaleString("zh-TW", {timeZone:"Asia/Taipei"})
+          + "　" + row.previous_name + " → " + row.successor_name;
+        historyBox.append(li);
+      }
+    } catch (err) { historyBox.textContent = err.message; }
+  };
+  const handover = document.getElementById("transfer-admin");
+  const transferForm = handover.querySelector("form");
+  const transferError = handover.querySelector('[role="alert"]');
+  handover.onclose = () => transferForm.reset();
+  handover.querySelector('[type="button"]').onclick = () => handover.close();
+  transferForm.onsubmit = async e => {
+    e.preventDefault();
+    const field = transferForm.querySelector('[type="password"]');
+    const buttons = transferForm.querySelectorAll("button");
+    buttons.forEach(b => b.disabled = true);
+    handover.oncancel = ev => ev.preventDefault();
+    try {
+      await apiSend("POST", "/auth/transfer/" + handover.dataset.key, {password:field.value});
+      handover.close();
+      if (sessionChannel) sessionChannel.postMessage("logout");
+      alert("移交完成，請接任者重新登入並確認後台。");
+      location.replace("/login.html");
+    } catch (err) {
+      transferError.textContent = err.status ? err.message : "連線中斷，請重新登入核對權限後再操作。";
+    } finally {
+      field.value = "";
+      buttons.forEach(b => b.disabled = false);
+      handover.oncancel = null;
+    }
+  };
 
   staffForm.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -289,10 +335,47 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  const dialog = document.getElementById("set-password");
+  const passForm = dialog.querySelector("form");
+  const passError = dialog.querySelector('[role="alert"]');
+  dialog.querySelector('button[type="button"]').onclick = () => dialog.close();
+  dialog.onclose = () => passForm.reset();
+  passForm.onsubmit = async e => {
+    e.preventDefault();
+    const [first, second] = passForm.querySelectorAll("input");
+    if (first.value !== second.value) {
+      passError.textContent = "兩次密碼不相同";
+      return;
+    }
+    const submit = passForm.querySelector("button");
+    submit.disabled = true;
+    try {
+      await apiSend("PUT", "/auth/password/" + dialog.dataset.key, {password:first.value});
+      dialog.close();
+      showActionToast("密碼已更新");
+      await refreshStaff();
+    } catch (error) { passError.textContent = error.message; }
+    finally { submit.disabled = false; }
+  };
+
   staffList.addEventListener("click", async (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
     try {
+      if (btn.dataset.transfer) {
+        handover.dataset.key = btn.dataset.transfer;
+        document.getElementById("transfer-target").textContent = "接任者　" + btn.dataset.name;
+        transferError.textContent = "";
+        handover.showModal();
+        return;
+      }
+      if (btn.dataset.password) {
+        dialog.dataset.key = btn.dataset.password;
+        dialog.querySelector("h2").textContent = "設定密碼 · " + btn.dataset.name;
+        passError.textContent = "";
+        dialog.showModal();
+        return;
+      }
       if (btn.dataset.staffToggle) {
         await apiSend("PATCH", `/staff/${btn.dataset.staffToggle}`,
                       { active: btn.dataset.active !== "true" });

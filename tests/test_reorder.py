@@ -102,11 +102,8 @@ def test_missing_params_still_gives_safety_stock_and_reorder_point(missing, labe
 # 從庫存異動紀錄撈每晚用量
 # ---------------------------------------------------------------------------
 def _client():
-    from fastapi.testclient import TestClient
-
-    from backend.main import app
-
-    return TestClient(app)
+    from router_client import router_client
+    return router_client()
 
 
 def _ingredient(conn, name, stock=1000, **params):

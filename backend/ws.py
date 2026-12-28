@@ -39,6 +39,10 @@ class ConnectionManager:
         try:
             while True:
                 payload = await queue.get()
+                if hasattr(ws, "state"):
+                    from backend.auth import lookup
+                    if not await asyncio.to_thread(lookup, ws.state.session_token):
+                        return
                 await asyncio.wait_for(ws.send_text(payload), timeout=3)
         except Exception:
             logger.exception("WebSocket 推播失敗")

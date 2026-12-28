@@ -1,22 +1,55 @@
 # 學生酒吧點餐與庫存管理系統
 
+[點單、出酒與管理員交接手冊](docs/staff-and-bar-guide.md)（帳號版，含首次升級與救援步驟）
+
 作者：Jeff Lin
 
 Python + FastAPI + PostgreSQL 後端，原生 HTML/CSS/JavaScript 前端，WebSocket 即時更新。
 部署於 Railway。
+
+## 個人帳號與吧台製作建議
+
+本版以 e035909 為基準。登入驗證預設啟用，沒有共用密碼或公開註冊。
+所有人共用同一個瀏覽器的登入狀態，交班請按「登出換人」。同時作業請用不同裝置或獨立瀏覽器設定檔。
+
+### 升級順序
+
+1. 非營業時間先備份正式資料庫，保留舊程式。在獨立測試環境確認可還原。正式站必須使用 HTTPS。
+2. 在連到目標 PostgreSQL 的可信任終端，使用新版檔案執行 `python init_db.py`。既有資料庫勿加 `--seed` 或 `--force`。這次新增 staff_credentials、staff_sessions、admin_transfers、驗證時間和索引，舊版程式可繼續使用原本的表。
+3. 執行 `python create_admin.py`，輸入管理員姓名和兩次個人密碼。可沿用既有姓名，這會啟用並提升該名單成員為管理員，重設密碼並撤銷舊登入。日後管理員忘記密碼也用此方式處理。
+4. 確認管理員已建立才切換新版服務。所有裝置重新整理並登入。管理員在後台「工作人員名單」新增或選擇舊成員，再按「設定密碼」。每人使用不同密碼，長度 4 至 128 字元。員工可在管理員裝置上親自輸入，無須傳送密碼。
+5. 用兩台裝置測試點單、接單、送達、登出。一般員工可操作外場及吧台，後台、歷史資料、帳號設定及庫存管理限定管理員。若回退舊程式，保留新表，並限制外部存取，因為舊程式沒有登入保護。
+
+登入有效 8 小時。連續錯誤 5 次暫停登入 5 分鐘。停用、重設密碼或刪除成員會撤銷登入。訂單紀錄保留當下姓名，避免重複使用離職者姓名。這是個人密碼驗證，未包含通行金鑰或第二因素。
+
+### 移交管理員
+
+接任者先用自己的現有密碼登入。現任管理員重新整理後台，在工作人員名單找到接任者，按「移交管理員」，核對姓名、輸入自己的密碼並確認。交接成功會撤銷雙方所有登入，原管理員變為一般員工。接任者重新登入後，在後台「最近 10 次管理員交接」核對交接紀錄。網站交接不會移轉 Railway 或 GitHub 權限。管理員忘記密碼時由授權維護者執行 `python create_admin.py`，此工具只建立或重設管理員，不會撤除其他人的權限。
+
+### 使用製作建議
+
+展開吧台「建議先做」。只有已付款、未延後、仍待接的品項會出現。飲品、換酒和去除頭尾空白後的備註完全相同才合併顯示，每組列出桌號、杯數和單號。總杯數列仍包含同款的各種客製版本。
+
+超過 20 分鐘先做，再處理等待 15 至 20 分鐘的組別，兩者皆以最久等待優先。其餘每 5 分鐘分組，等得久的組先做，同一時段先推薦能跨較多張單一起做的飲品，再比等待時間與單號。沿用延後恢復後重新計時的規則。每次收到更新及每 10 秒重算一次。
+
+按「只選這幾張單」會取代既有勾選，確認後按「接單」。多品項訂單會整張接取，明細會提示。接單後展開「製作中彙整」，可依調酒師查看各桌分配，也可搭配「只看我的」。推薦不會自動認領、合併原始訂單、再次扣料或改變原本卡片順序。
+
+測試時使用隔離的 PostgreSQL 測試庫，執行 `python -m pytest` 及 `node tests/plan.test.cjs`。舊業務測試在測試專用路由執行，登入、權限、身分歸屬和瀏覽器流程以完整應用程式測試。
 
 ## 專案結構
 
 ```
 Procfile           # Railway/Heroku 啟動指令
 railway.toml       # Railway 部署設定
-init_db.py         # 部署後手動執行的資料表初始化腳本
+init_db.py         # 切換新版前執行的資料表初始化腳本
+create_admin.py    # 在受信任終端建立或重設管理員
 cleanup_test_orders.py   # 一次性：清除測試訂單與歷史資料，依庫存異動紀錄加回庫存（預設只盤點，--execute 才刪）
 backfill_history_notes.py # 一次性：把已結算日子的備註補回 historical_orders.notes
 set_drink_prices.py      # 一次性：批次設定酒單價格
 export_recipes.py        # 唯讀：把酒單／酒譜／原料匯出成 CSV 到 exports/（只做 SELECT）
 check_business_day_shift.py # 唯讀：列出改成凌晨 5 點換日後，營業日會變的訂單
 backend/
+  auth.py          # 個人登入、工作階段與後台權限
   main.py          # FastAPI 進入點（含 WebSocket 端點、靜態檔掛載）
   database.py      # SQLAlchemy 連線（讀 DATABASE_URL）與資料表初始化
   schema.sql       # 資料表結構（PostgreSQL）
@@ -48,6 +81,9 @@ backend/
     staff.py       # 工作人員名單 API
     stock_movements.py # 庫存異動登錄 API
 frontend/
+  login.html       # 工作人員登入
+  js/session.js    # 顯示帳號、登出與跨分頁同步
+  js/plan.js       # 依客製內容與等待時間彙整製作順序
   index.html       # 角色選擇首頁
   waiter.html      # 服務生：待送達佇列（置頂）、購物車式點餐、標記付款、修改／取消
   bar.html         # 吧台：新訂單／製作中兩欄佇列（可展開分項處理）、Andon 超時
@@ -79,6 +115,7 @@ pip install -r requirements.txt
 createdb studentbar
 export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/studentbar
 python init_db.py --seed        # 建立資料表並寫入菜單資料
+python create_admin.py
 uvicorn backend.main:app --reload
 ```
 
@@ -136,7 +173,9 @@ python -m pytest tests/test_live_update.py -v    # 約一分半鐘
 動到連線、輪詢、畫面更新的程式之前與之後都要跑這一份，規則寫在 `CLAUDE.md`。
 結果裡出現 `skipped` 代表沒有測到（沒設 `TEST_DATABASE_URL` 或沒裝 Playwright），不算通過。
 
-## 部署到 Railway
+## 全新空白環境首次部署到 Railway
+
+既有站台請依文件最前面的升級順序操作。
 
 1. 在 Railway 專案裡新增一個 **PostgreSQL** 服務。
 2. 在應用服務的 Variables 加上 `DATABASE_URL`，值填 `${{Postgres.DATABASE_URL}}`
@@ -148,7 +187,7 @@ python -m pytest tests/test_live_update.py -v    # 約一分半鐘
    railway run python init_db.py --seed   # 只要建表不寫菜單就拿掉 --seed
    ```
 
-   也可以在 Railway 的 Shell 直接執行同一行指令。
+   5. 在連到該資料庫的互動式終端執行 `python create_admin.py`，完成第一位管理員設定。
 
 ## 菜單資料
 
@@ -367,7 +406,7 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 
 刪除與加回庫存的實作在 `backend/purge.py`，和 `cleanup_test_orders.py` 共用同一套。
 
-⚠ **後台沒有登入或權限控管**：任何人打開後台或歷史數據的網址就能刪除營業日。
+刪除營業日需要管理員登入。
 
 ## 主檔管理（後台儀表板）
 
@@ -546,9 +585,7 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 
 ### 認領的調酒師
 
-後台「工作人員名單」新增名字（可停用、刪除；停用的不出現在選單，歷史紀錄存的是名字快照）。
-吧台頁上方顯示「目前：○○（更換）」，名字存在那台裝置上；還沒選就按「開始製作」會先跳出
-選名字的視窗。系統沒有登入，這只是「這台裝置現在誰在用」。
+帳號設定及交班方式見上方「個人帳號與吧台製作建議」。
 
 - 按「開始製作」時記下認領人（`order_groups.claimed_by`），卡片顯示「👤 ○○」，
   服務生頁的本場訂單、後台訂單總覽也看得到。
@@ -558,8 +595,7 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 ### 事件紀錄（`order_events`）
 
 開始製作、完成、送達、取消、退回、改由別人做、延後、延後結束都會記一筆：時間、動作、誰按的、說明。
-後台訂單總覽每列的「操作紀錄 → 查看」可以展開。吧台頁記那台裝置選的名字，
-服務生頁沒有選名字，一律記「服務生」。認領功能之前的退回紀錄顯示「吧台（未記錄名字）」。
+後台訂單總覽每列的「操作紀錄 → 查看」可以展開。服務生及吧台頁都以登入姓名記錄。認領功能之前的退回紀錄顯示「吧台（未記錄名字）」。
 
 ### 延後出酒
 

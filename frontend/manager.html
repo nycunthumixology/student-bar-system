@@ -180,9 +180,31 @@
     <section class="panel" id="staff-panel">
       <h2>工作人員名單</h2>
       <p class="group-hint">
-        吧台頁按「開始製作」時，會記下那台裝置選的名字，卡片上顯示「👤 ○○」。
-        停用的人不會出現在選單裡；停用或刪除都不影響歷史紀錄裡的名字。
+        新增名字後，請設定個人密碼才能登入。停用帳號或重設密碼會登出該帳號的所有裝置。
       </p>
+      <dialog class="staff-dialog" id="set-password">
+        <form class="login-box">
+          <h2></h2>
+          <label>新密碼（4 至 128 字）<input type="password" autocomplete="new-password" minlength="4" maxlength="128" required></label>
+          <label>再次輸入<input type="password" autocomplete="new-password" required></label>
+          <span role="alert"></span>
+          <button class="btn btn-primary">儲存並登出此帳號所有裝置</button>
+          <button class="btn btn-ghost" type="button">取消</button>
+        </form>
+      </dialog>
+      <dialog class="staff-dialog" id="transfer-admin">
+        <form class="login-box">
+          <h2>移交管理員</h2>
+          <p id="transfer-target"></p>
+          <p>交接後你會成為一般員工，雙方所有裝置都須重新登入。其他管理員不受影響。</p>
+          <label>你目前的管理員密碼<input type="password" autocomplete="current-password" required maxlength="128"></label>
+          <label><input type="checkbox" required> 我已核對接任者，確認移交</label>
+          <span role="alert"></span>
+          <button type="submit" class="btn btn-danger">確認移交並登出</button>
+          <button type="button" class="btn btn-ghost">取消</button>
+        </form>
+      </dialog>
+      <details><summary>最近 10 次管理員交接</summary><ol id="transfer-history"></ol></details>
       <ul id="staff-list" class="group-list"><li class="placeholder">載入中…</li></ul>
       <form id="staff-add-form" class="add-form">
         <input type="text" id="new-staff-name" placeholder="名字（例：小明）" maxlength="40" required>
@@ -240,6 +262,7 @@
     </section>
   </main>
 
+  <script src="/js/session.js"></script>
   <script src="/js/common.js"></script>
   <script src="/js/manager.js"></script>
 </body>

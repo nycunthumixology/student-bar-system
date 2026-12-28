@@ -15,11 +15,8 @@ MANUAL_HUGE = 99999  # 故意把手動補貨點設得很大，證明它已經不
 
 
 def _client():
-    from fastapi.testclient import TestClient
-
-    from backend.main import app
-
-    return TestClient(app)
+    from router_client import router_client
+    return router_client()
 
 
 def _scalar(engine, sql, **params):

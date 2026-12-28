@@ -7,6 +7,7 @@
     python init_db.py --seed
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,7 +16,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from backend import scheduler, summary
+from backend import auth, scheduler, summary
 from backend.database import engine, pending_migrations
 from backend.routers import (
     drinks,
@@ -84,6 +85,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="學生酒吧點餐與庫存管理系統", lifespan=lifespan)
 
+app.middleware("http")(auth.protect)
+app.include_router(auth.router)
 app.include_router(drinks.router)
 app.include_router(ingredients.router)
 app.include_router(orders.router)
@@ -107,6 +110,11 @@ def health():
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     """即時更新通道（第四步實作廣播邏輯）。"""
+    token = ws.cookies.get(auth.COOKIE)
+    if not auth.same_site(ws) or not await asyncio.to_thread(auth.lookup, token):
+        await ws.close(code=1008)
+        return
+    ws.state.session_token = token
     await manager.connect(ws)
     try:
         while True:

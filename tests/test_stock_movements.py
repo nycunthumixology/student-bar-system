@@ -13,11 +13,8 @@ from sqlalchemy import text
 
 
 def _client():
-    from fastapi.testclient import TestClient
-
-    from backend.main import app
-
-    return TestClient(app)
+    from router_client import router_client
+    return router_client()
 
 
 def _scalar(engine, sql, **params):

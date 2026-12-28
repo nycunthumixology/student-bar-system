@@ -12,30 +12,13 @@
   <header class="topbar">
     <h1>🍸 吧台訂單佇列</h1>
     <span class="topbar-conn">
-      <!-- 這台裝置現在是誰在用：按「開始製作」時記成認領人（名字存在這台裝置上） -->
+      <!-- 這台裝置現在是誰在用：按「開始製作」時記成認領人（以登入身分為準） -->
       <span class="staff-current">目前：<strong id="staff-name">未選</strong>
         <button type="button" id="staff-change" class="btn-link">（更換）</button></span>
       <span id="ws-status" class="ws-status">連線中…</span>
       <a class="btn btn-small btn-ghost btn-home" href="/">回主選單</a>
     </span>
   </header>
-
-  <!-- 選名字的視窗。在這裡輸入新名字，和在後台「工作人員名單」新增是同一件事；
-       停用的人不會出現在下面的按鈕裡 -->
-  <dialog id="staff-dialog" class="staff-dialog" aria-labelledby="staff-dialog-title">
-    <h2 id="staff-dialog-title">你是誰？</h2>
-    <p class="staff-dialog-hint">輸入工作人員名字，選好之後這台裝置會記住。</p>
-    <form id="staff-add" class="staff-add">
-      <input type="text" id="staff-input" maxlength="40" placeholder="工作人員名字"
-             autocomplete="off" aria-label="工作人員名字">
-      <button type="submit" class="btn btn-small btn-primary">確定</button>
-    </form>
-    <p id="staff-error" class="staff-error" role="alert"></p>
-    <div id="staff-options" class="staff-options"></div>
-    <div class="staff-dialog-actions">
-      <button type="button" id="staff-cancel" class="btn btn-small btn-ghost">取消</button>
-    </div>
-  </dialog>
 
   <!-- 訂單佇列；Andon 超時門檻見 common.js。
        吧台只管到「完成製作」為止，送酒與待送達超時都歸服務生頁負責 -->
@@ -51,6 +34,11 @@
         <button class="btn btn-small btn-primary" id="start-batch" disabled>接單（0）</button>
       </div>
       <div id="drink-totals" aria-label="待接單杯數，不含延後"></div>
+      <details id="mix-plan">
+        <summary id="mix-next">製作建議</summary>
+        <small>先處理超時和剩餘不到 5 分鐘的單，其餘按等候時間分組，同組優先做可併單的飲品。</small>
+        <ol id="mix-list"></ol>
+      </details>
       <ul id="queue-new" class="order-queue"></ul>
     </section>
     <section class="panel queue-col" data-status="preparing">
@@ -59,6 +47,10 @@
         <button class="btn btn-small btn-ghost" id="only-mine" aria-pressed="false">只看我的</button>
         <span id="mine-count"></span>
       </div>
+      <details id="active-plan">
+        <summary id="active-title">製作中彙整</summary>
+        <ol id="active-list"></ol>
+      </details>
       <ul id="queue-preparing" class="order-queue"></ul>
     </section>
   </main>
@@ -77,7 +69,9 @@
     </section>
   </main>
 
+  <script src="/js/session.js"></script>
   <script src="/js/common.js"></script>
+  <script src="/js/plan.js"></script>
   <script src="/js/bar.js"></script>
 </body>
 </html>

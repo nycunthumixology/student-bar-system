@@ -80,6 +80,14 @@ def _is_orders_fetch(request) -> bool:
 # ---------------------------------------------------------------------------
 # 測試用伺服器：真的 uvicorn，連測試資料庫
 # ---------------------------------------------------------------------------
+import secrets
+TOKENS = {name: secrets.token_urlsafe(32) for name in ("TestBar", "甲", "乙")}
+
+
+def sign_in(page, base, name="TestBar"):
+    page.context.add_cookies([{"name":"bar_session", "value":TOKENS[name], "url":base}])
+
+
 class LiveServer:
     def __init__(self, database_url: str, log_path: Path):
         with socket.socket() as probe:
@@ -158,10 +166,17 @@ def server(test_database_url, tmp_path_factory):
         conn.execute(text(
             "INSERT INTO drinks (name, category, price) VALUES ('測試用飲料', 'TEST', 100)"
         ))
+        from hashlib import sha256
+        for name, token in TOKENS.items():
+            key = conn.scalar(text("INSERT INTO staff(name) VALUES (:name) RETURNING id"), {"name":name})
+            conn.execute(text("INSERT INTO staff_credentials(staff_id,password_hash) VALUES (:id,'disabled')"), {"id":key})
+            conn.execute(text("INSERT INTO staff_sessions VALUES (:d,:id,now()+interval '1 hour')"),
+                         {"id":key,"d":sha256(token.encode()).hexdigest()})
         conn.commit()
     engine.dispose()
 
     live = LiveServer(test_database_url, tmp_path_factory.mktemp("live") / "uvicorn.log")
+    live.http.cookies.set("bar_session", TOKENS["乙"])
     live.start()
     live.drink_id = live.http.get("/api/drinks").json()[0]["id"]
     yield live
@@ -189,7 +204,8 @@ class Screen:
       - close_socket()：連線被關掉（頁面會收到 onclose）
     """
 
-    def __init__(self, page, key: str, base: str):
+    def __init__(self, page, key: str, base: str, name="TestBar"):
+        sign_in(page, base, name)
         self.page = page
         self.label, self._path, self._card = SCREENS[key]
         self._base = base
@@ -434,6 +450,7 @@ def test_recovers_after_server_restart(browser, server):
     """
     label, path, card = SCREENS["bar"]
     page = browser.new_page()
+    sign_in(page, server.base)
     sockets, frames = [], []
 
     def on_socket(ws):
