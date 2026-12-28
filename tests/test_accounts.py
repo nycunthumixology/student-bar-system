@@ -87,7 +87,7 @@ def test_create_credential_for_existing_staff(accounts):
     assert response.status_code == 201
     key = response.json()["id"]
     assert sign(user, "外場一", password) == 401
-    assert admin.put(f"/api/auth/password/{key}", json={"password": "short"}).status_code == 400
+    assert admin.put(f"/api/auth/password/{key}", json={"password": "abc"}).status_code == 400
     new_password = secrets.token_urlsafe(18)
     assert admin.put(f"/api/auth/password/{key}", json={"password": new_password}).is_success
     assert sign(user, "外場一", new_password) == 200
@@ -144,3 +144,26 @@ def test_transfer_rollback(accounts, fresh_db):
         old.post("/api/auth/transfer/2",json={"password":pw})
     assert old.get("/api/staff").is_success
     assert new.get("/api/staff").status_code==403
+
+
+def test_password_limits_and_admin_setup(fresh_db, monkeypatch):
+    import runpy
+    from pathlib import Path
+    from backend.main import app
+    admin, member = TestClient(app), TestClient(app)
+    monkeypatch.setattr("builtins.input", lambda _: "管理員")
+    script = str(Path(__file__).resolve().parents[1] / "create_admin.py")
+    for bad in ("123", "a"*129):
+        monkeypatch.setattr("getpass.getpass", lambda _, value=bad: value)
+        with pytest.raises(SystemExit):
+            runpy.run_path(script, run_name="__main__")
+    monkeypatch.setattr("getpass.getpass", lambda _: "0421")
+    runpy.run_path(script, run_name="__main__")
+    assert sign(admin, "管理員", "0421") == 200
+    key = admin.post("/api/staff", json={"name":"社員"}).json()["id"]
+    url = f"/api/auth/password/{key}"
+    for size, expected in [(3,400),(4,200),(128,200),(129,400)]:
+        value = "字" * size
+        assert admin.put(url, json={"password":value}).status_code == expected
+        if expected == 200:
+            assert sign(member, "社員", value) == 200

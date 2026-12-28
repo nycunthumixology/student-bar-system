@@ -36,8 +36,8 @@ def password_hash(password, salt=None):
 
 
 def provision(db, staff_id, password, admin=False):
-    if not 12 <= len(password) <= 128:
-        raise HTTPException(400, "密碼需為 12 至 128 個字元")
+    if not 4 <= len(password) <= 128:
+        raise HTTPException(400, "密碼需為 4 至 128 個字元")
     if not db.scalar(text("SELECT id FROM staff WHERE id=:id AND active FOR UPDATE"),
                      {"id": staff_id}):
         raise HTTPException(400, "請先啟用工作人員")

@@ -26,7 +26,7 @@ def test_login_plan_and_logout(browser, server, test_database_url):
         page.fill("#new-staff-name", "測試二")
         page.click("#staff-add-form button")
         page.locator("#staff-list li").filter(has_text="測試二").locator("[data-password]").click()
-        individual = secrets.token_urlsafe(18)
+        individual = secrets.token_hex(2)
         for field in page.locator("#set-password input").all():
             field.fill(individual)
         page.click("#set-password button:not([type=button])")
