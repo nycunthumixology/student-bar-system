@@ -69,8 +69,7 @@ def test_expired_session_and_admin_only_data(accounts, fresh_db):
     admin, user, password = accounts
     assert sign(admin, "店長", password) == 200
     assert sign(user, "小林", password) == 200
-    for path in ["/api/staff", "/api/auth/transfers", "/api/history/2026-01-01/orders.csv",
-                 "/api/history/2026-01-01/delete-preview"]:
+    for path in ["/api/staff", "/api/auth/transfers"]:
         assert user.get(path).status_code == 403
     with fresh_db.begin() as db:
         db.execute(text("UPDATE staff_sessions SET expires=now()-interval '1 second' WHERE staff_id=2"))
@@ -170,7 +169,7 @@ def test_password_limits_and_admin_setup(fresh_db, monkeypatch):
             assert sign(member, "社員", value) == 200
 
 
-def test_reporting_access_and_denied_writes(accounts):
+def test_shared_operations_and_private_accounts(accounts):
     admin, member, pw = accounts
     assert sign(member, "小林", pw) == 200
     for path in ("/manager.html", "/history.html", "/api/stats", "/api/history",
@@ -178,15 +177,54 @@ def test_reporting_access_and_denied_writes(accounts):
                  "/api/substitutes/groups", "/api/stock-movements", "/api/reorder"):
         assert admin.get(path, follow_redirects=False).status_code in (303, 401), path
         assert member.get(path).status_code == 200, path
+    assert member.patch("/api/drinks/1", json={"price": 145}).is_success
+    assert member.get("/api/drinks").json()[0]["price"] == 145
+    created = member.post("/api/drinks", json={"name":"新飲品","category":"test"})
+    assert created.status_code == 201
+    assert member.delete(f"/api/drinks/{created.json()['id']}").status_code == 204
+    ingredient = member.post("/api/ingredients", json={"name":"果汁","unit":"ml"})
+    assert ingredient.status_code == 201
+    assert member.put("/api/recipes/1", json=[
+        {"ingredient_id":ingredient.json()["id"], "quantity_needed":25}
+    ]).is_success
     for method, path in [
-        ("POST", "drinks"), ("PATCH", "drinks/1"), ("DELETE", "drinks/1"),
+        ("GET", "history/2026-01-01/orders.csv"), ("GET", "history/2026-01-01/delete-preview"),
         ("POST", "ingredients"), ("PATCH", "ingredients/1"), ("DELETE", "ingredients/1"),
         ("POST", "substitutes/groups"), ("DELETE", "substitutes/groups/1"),
         ("PUT", "recipes/1"), ("POST", "stock-movements"), ("POST", "history/settle"),
-        ("POST", "history/2026-01-01/delete"), ("POST", "staff"), ("PATCH", "staff/1"),
+        ("POST", "history/2026-01-01/delete"),
+    ]:
+        assert member.request(method, "/api/"+path, json={}).status_code not in (401,403,405), path
+    for method, path in [
+        ("POST", "auth/promote/2"), ("POST", "auth/demote/1"), ("POST", "staff"), ("PATCH", "staff/1"),
         ("DELETE", "staff/1"), ("POST", "auth/transfer/1"), ("PUT", "auth/password/1")
     ]:
         assert member.request(method, "/api/"+path, json={}).status_code == 403, path
     assert sign(admin, "店長", pw) == 200
     assert admin.patch("/api/drinks/1", json={"price": 150}).is_success
     assert member.get("/api/drinks").json()[0]["price"] == 150
+
+
+def test_shared_admin_and_revocation(accounts):
+    admin, member, pw = accounts
+    assert sign(admin, "店長", pw) == 200
+    def change(action, key, password=pw):
+        return admin.post(f"/api/auth/{action}/{key}", json={"password":password}).status_code
+    assert change("demote", 1) == 400
+    assert change("promote", 2) == 409
+    assert sign(member, "小林", pw) == 200
+    assert change("promote", 2, "wrong") == 403
+    assert member.get("/api/staff").status_code == 403
+    assert change("promote", 2) == 200
+    assert member.get("/api/auth/me").status_code == 401
+    assert admin.get("/api/staff").is_success
+    assert sign(member, "小林", pw) == 200
+    assert member.get("/api/staff").is_success
+    assert admin.delete("/api/staff/2").status_code == 400
+    assert change("demote", 2, "wrong") == 403
+    assert member.get("/api/staff").is_success
+    assert change("demote", 2) == 200
+    assert member.get("/api/auth/me").status_code == 401
+    assert sign(member, "小林", pw) == 200
+    assert member.get("/api/staff").status_code == 403
+    assert admin.get("/api/auth/transfers").json() == []

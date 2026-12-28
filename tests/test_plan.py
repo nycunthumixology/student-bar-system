@@ -67,23 +67,20 @@ def test_login_plan_and_logout(browser, server, test_database_url):
         page.click("#login button")
         page.wait_for_url(server.base + "/")
         page.click('a[href="/manager.html"]')
-        page.get_by_text("營運後台（唯讀）", exact=True).wait_for()
         page.wait_for_selector("#kpi-row > *")
         page.wait_for_selector("#drink-table-body tr td")
         assert "測試用飲料" in page.inner_text("#drink-table-body")
-        page.click("#stock-table-body summary")
-        assert "123元" in page.inner_text("#stock-table-body")
-        page.locator("#recipe-table-body").get_by_text("青檸汁", exact=True).wait_for()
-        assert page.locator("#recipe-table-body :is(input,select,button)").count() == 0
-        for selector in ("#staff-panel", "#movement-form", "#ingredient-add-form",
+        page.wait_for_selector("#recipe-table-body [data-recipe-row] select")
+        assert not page.locator("#staff-panel").is_visible()
+        for selector in ("#movement-form", "#ingredient-add-form",
                          "#drink-add-form", "#group-add-form", "#recipe-save",
                          "[data-edit-drink]", "[data-delete-drink]"):
-            assert not page.locator(selector).first.is_visible(), selector
+            page.locator(selector).first.wait_for()
         page.click('a[href="/history.html"]')
-        page.get_by_text("歷史數據（唯讀）", exact=True).wait_for()
         page.click(".history-row")
         page.get_by_text("歷史測試飲品", exact=True).wait_for()
-        assert not page.locator("[data-delete-day]:visible, a[download]:visible").count()
+        page.locator("[data-delete-day]").first.wait_for()
+        page.locator("a[download]").first.wait_for()
         page.goto(server.base + "/")
         page.wait_for_selector(".landing button")
         assert page.request.get(server.base+"/api/staff").status == 403
@@ -93,6 +90,14 @@ def test_login_plan_and_logout(browser, server, test_database_url):
         page.fill("[name=password]", password)
         page.click("#login button")
         page.click('a[href="/manager.html"]')
+        target = page.locator("#staff-list li").filter(has_text="測試二")
+        for action in ("promote", "demote"):
+            target.locator(f"[data-{action}]").click()
+            page.fill("#transfer-admin input[type=password]", password)
+            page.check("#transfer-admin input[type=checkbox]")
+            page.click("#transfer-admin button[type=submit]")
+            target.locator(f"[data-{action}]").wait_for(state="detached")
+        assert page.request.get(server.base+"/api/staff").status == 200
         page.locator("#staff-list li").filter(has_text="測試二").locator("[data-transfer]").click()
         page.fill("#transfer-admin input[type=password]",password)
         page.check("#transfer-admin input[type=checkbox]")
