@@ -1,5 +1,7 @@
 # 學生酒吧點餐與庫存管理系統
 
+[點單、出酒與管理員交接手冊](docs/staff-and-bar-guide.md)（帳號版，含首次升級與救援步驟）
+
 作者：Jeff Lin
 
 Python + FastAPI + PostgreSQL 後端，原生 HTML/CSS/JavaScript 前端，WebSocket 即時更新。
