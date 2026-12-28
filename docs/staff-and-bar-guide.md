@@ -29,7 +29,7 @@
 ## 管理員如何開帳號
 
 1. 進入「後台」→「工作人員名單」。先找現有姓名，找不到才新增。避免重複使用離職者姓名，歷史訂單會保留原姓名。
-2. 按「設定密碼」，讓本人私下輸入兩次 12 至 128 字元的個人密碼並儲存。不要共用或傳送密碼。
+2. 按「設定密碼」，讓本人私下輸入兩次 4 至 128 字元的個人密碼並儲存。管理員也適用相同下限。四位純數字只有一萬種組合，建議管理員使用至少 15 字元的獨立長密碼。不要共用或傳送密碼。
 3. 新成員在另一台裝置登入。忘記密碼可由管理員按「重設密碼」。離職時優先停用，重新啟用後需再次登入。
 
 ## 管理員如何交接
@@ -52,21 +52,18 @@
 
 **已部署交接版的站台不必重做。** 以下適用既有 PostgreSQL。請在非營業時間操作。正式站須使用 HTTPS。確認服務部署分支後，先保留舊版 commit 和可還原的備份。
 
-### 1. 在 Windows 取得新版程式
+### 1. 在 Windows 或 GitHub Codespaces 取得新版程式
 
-已有包含 `create_admin.py` 和 `admin_transfers` 資料表定義的版本，可略過套用補丁。若從原版 `e035909` 開始，請將完整補丁 `student-bar-handover.patch` 放在「下載」，開 PowerShell，逐行執行。任一步報錯就停下，勿重複套用舊版補丁。
+若主分支已有新版，直接使用最新的主分支。尚未合併時，在專案目錄執行以下指令，不需要下載補丁。若有本機變更，先保存再切換。遇到錯誤請停止。
 
-```powershell
-git clone https://github.com/nycunthumixology/student-bar-system.git
-Set-Location student-bar-system
-git switch -c feature/staff-handover origin/main
-$patch = Join-Path $HOME 'Downloads\student-bar-handover.patch'
-git apply --check $patch
-git apply --index $patch
-git diff --cached --stat
+```bash
+git fetch origin
+git switch feature/staff-handover
+git pull --ff-only origin feature/staff-handover
+git log -1 --oneline
 ```
 
-若已有專案，請先保存本機變更，從乾淨的工作目錄執行 `git fetch origin`，再從建立分支那行開始。若檢查失敗，核對版本及下載位置，不要強制覆蓋。文件分支只含說明，沒有程式。
+若要在 Windows 從頭取得專案，可先執行 `git clone https://github.com/nycunthumixology/student-bar-system.git` 和 `Set-Location student-bar-system`。下方環境設定採用 Windows PowerShell。
 
 ### 2. 準備環境與備份
 
@@ -111,14 +108,7 @@ Remove-Item Env:DATABASE_URL
 
 ### 4. 上線與驗收
 
-確認補丁已套用、備份可用、管理員已建立，再提交程式。先用 `git diff --cached --name-only` 檢查內容，確認沒有密碼、備份或環境檔。
-
-```powershell
-git commit -m "加入個人登入、管理員交接與吧台製作建議"
-git push -u origin feature/staff-handover
-```
-
-在 GitHub 以該分支向 `main` 開 Pull Request，核對差異再合併。若 Railway 已連動 `main`，合併可能自動部署。到應用服務的 Deployments 核對實際 commit 與部署結果。用無痕視窗確認未登入者看不到訂單，再用管理員和一般員工各自登入確認權限。完整下單、退單與管理權交接測試請在隔離環境進行。
+確認備份可用、管理員已建立後，在 GitHub 以該分支向 `main` 開 Pull Request，核對差異再合併。若 Railway 已連動 `main`，合併可能自動部署。到應用服務的 Deployments 核對實際 commit 與部署結果。用無痕視窗確認未登入者看不到訂單，再用管理員和一般員工各自登入確認權限。完整下單、退單與管理權交接測試請在隔離環境進行。
 
 若部署失敗，先保留資料庫及備份，查看部署紀錄。若回退到沒有登入驗證的舊版，先限制對外存取。不要為了回退程式直接覆寫正式資料庫。
 
