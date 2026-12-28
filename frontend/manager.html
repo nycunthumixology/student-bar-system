@@ -133,7 +133,7 @@
       <p id="group-hint" class="group-hint">
         同一個群組裡、單位相同的原料可以互相替換。例如「琴酒類」放進琴酒、Bombay、Tanqueray，
         點 Gin Fizz 時就能把配方裡的琴酒換成其他牌子，用量照原酒譜。
-        <span class="admin-only">原料要加入哪個群組，在上面新增原料或按「編輯」時選。</span>
+        原料要加入哪個群組，在上面新增原料或按「編輯」時選。
       </p>
       <ul id="group-list" class="group-list">
         <li class="placeholder">尚無群組</li>
@@ -170,13 +170,13 @@
       <p class="reorder-foot">
         安全庫存 = z × 每晚用量標準差 × √前置時間；補貨點 = 每晚平均用量 × 前置時間 + 安全庫存；
         目前庫存 ≤ 補貨點就標「建議補貨」。建議一次買幾瓶 = 經濟訂購量（EOQ）無條件進位、至少 1 瓶。
-        <span class="admin-only">參數在上方「原料管理」按「編輯」設定。</span>無限制供應的原料不扣庫存，不列在這裡。
+        參數在上方「原料管理」按「編輯」設定。無限制供應的原料不扣庫存，不列在這裡。
       </p>
     </section>
   </main>
 
   <!-- 工作人員名單：吧台頁「目前：○○」的選單來源 -->
-  <main class="layout-one-col admin-only">
+  <main class="layout-one-col" id="account-controls" hidden>
     <section class="panel" id="staff-panel">
       <h2>工作人員名單</h2>
       <p class="group-hint">
@@ -196,9 +196,9 @@
         <form class="login-box">
           <h2>移交管理員</h2>
           <p id="transfer-target"></p>
-          <p>交接後你會成為一般員工，雙方所有裝置都須重新登入。其他管理員不受影響。</p>
+          <p id="role-effect"></p>
           <label>你目前的管理員密碼<input type="password" autocomplete="current-password" required maxlength="128"></label>
-          <label><input type="checkbox" required> 我已核對接任者，確認移交</label>
+          <label><input type="checkbox" required> 我已核對姓名及權限變更</label>
           <span role="alert"></span>
           <button type="submit" class="btn btn-danger">確認移交並登出</button>
           <button type="button" class="btn btn-ghost">取消</button>

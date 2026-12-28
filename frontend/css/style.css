@@ -1104,10 +1104,4 @@ form select, .field select, .edit-item select, .edit-form select,
 :is(#mix-list, #active-list) small { display:block; margin:.3rem 0; }
 :is(#mix-list, #active-list) li:first-child { background:#19ac9014; }
 
-/* 權限確認前先收起異動控制項。API 另外檢查權限。 */
-body:not(.can-manage) :is(.admin-only, #movement-form, #movement-panel > .group-hint,
-  #ingredient-add-form, #group-add-form, #drink-add-form, .recipe-actions, [data-delete-group]),
-body:not(.can-manage) :is(.stock-table, .drink-table, .recipe-table) th:last-child,
-body:not(.can-manage) :is(#stock-table-body, #drink-table-body) .stock-actions {
-  display: none !important;
-}
+#account-controls[hidden] { display: none !important; }

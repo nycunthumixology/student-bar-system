@@ -1,11 +1,6 @@
 // 歷史數據頁：列出每個營業日，點一下展開當天明細
 
-document.addEventListener("DOMContentLoaded", async () => {
-  const user = await sessionReady;
-  if (!user) return;
-  const canManage = user.is_admin === true;
-  if (canManage) document.body.classList.add("can-manage");
-  else document.querySelector(".topbar h1").append("（唯讀）");
+document.addEventListener("DOMContentLoaded", () => {
   const list = document.getElementById("history-list");
   const countLabel = document.getElementById("history-count");
 
@@ -75,7 +70,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             : '<span class="placeholder">這一天結算時還沒有保留原始訂單</span>'}
         </div>
 
-        <div class="history-actions admin-only">
+        <div class="history-actions">
           ${day.raw_orders > 0
             ? `<a class="btn btn-small btn-primary"
                   href="/api/history/${encodeURIComponent(day.business_date)}/orders.csv"
@@ -160,7 +155,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         <li class="history-item">
           <div class="history-head">
             ${summaryRow(day)}
-            <button class="btn btn-small btn-danger admin-only" data-delete-day="${escapeHtml(day.business_date)}"
+            <button class="btn btn-small btn-danger" data-delete-day="${escapeHtml(day.business_date)}"
                     title="刪除這個營業日的全部資料">刪除</button>
           </div>
           ${detail(day)}
@@ -327,7 +322,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   list.addEventListener("click", (e) => {
     const del = e.target.closest("[data-delete-day]");
-    if (del && canManage) {
+    if (del) {
       openDelete(del.dataset.deleteDay);
       return;
     }

@@ -1,7 +1,6 @@
 """個人帳號、登入階段與後台權限。"""
 import asyncio
 import hashlib
-import re
 import secrets
 from contextvars import ContextVar
 from urllib.parse import urlsplit
@@ -144,7 +143,7 @@ def reset(staff_id: int, data: Password):
     return {"ok": True}
 
 
-def lock_accounts(db, target):
+def lock_accounts(db, target, *, demoting=False):
     """Serialize account edits with transfers and recheck authority after waiting."""
     user = identity.get()
     if not user or not user["is_admin"]:
@@ -160,20 +159,37 @@ def lock_accounts(db, target):
     owner = accounts.get(user["id"])
     if not owner or not owner.active or not owner.is_admin:
         raise HTTPException(403, "管理權限已變更，請重新登入")
-    if target in accounts and accounts[target].is_admin:
+    if target in accounts and accounts[target].is_admin and (not demoting or target == user["id"]):
         raise HTTPException(400, "管理員帳號受保護，請先移交權限。管理員忘記密碼請使用管理終端。")
     return accounts
 
 
 @router.post("/transfer/{staff_id}")
 def transfer(staff_id: int, data: Password, request: Request, response: Response):
+    return change_role("transfer", staff_id, data, request, response)
+
+
+@router.post("/promote/{staff_id}")
+def promote(staff_id: int, data: Password, request: Request, response: Response):
+    return change_role("promote", staff_id, data, request, response)
+
+
+@router.post("/demote/{staff_id}")
+def demote(staff_id: int, data: Password, request: Request, response: Response):
+    return change_role("demote", staff_id, data, request, response)
+
+
+def change_role(action, staff_id, data, request, response):
     user = identity.get()
     if not user or not user["is_admin"]:
         raise HTTPException(403, "限管理員操作")
     with engine.begin() as db:
-        accounts = lock_accounts(db, staff_id)
+        accounts = lock_accounts(db, staff_id, demoting=action == "demote")
         owner, successor = accounts[user["id"]], accounts.get(staff_id)
-        if not successor or not successor.active or not successor.verified_at or successor.locked:
+        if action == "demote":
+            if not successor or not successor.is_admin:
+                raise HTTPException(409, "對方已無管理員權限，請重新整理。")
+        elif not successor or not successor.active or not successor.verified_at or successor.locked:
             raise HTTPException(409, "接任者須啟用、未鎖定，並曾以目前密碼登入。")
         args = {"old": owner.staff_id, "new": staff_id, "sender": owner.name,
                 "recipient": successor.name, "token": digest(request.cookies.get(COOKIE, ""))}
@@ -185,6 +201,12 @@ def transfer(staff_id: int, data: Password, request: Request, response: Response
         if not verify_password(db, owner.password_hash, owner.staff_id, data.password):
             # Return normally so failed attempts count towards the lockout.
             return JSONResponse({"detail": "密碼錯誤，連錯五次請等五分鐘。"}, 403)
+        if action != "transfer":
+            db.execute(text("UPDATE staff_credentials SET is_admin=:role WHERE staff_id=:new"),
+                       {**args, "role": action == "promote"})
+            db.execute(text("DELETE FROM staff_sessions WHERE staff_id=:new"), args)
+            db.execute(text("UPDATE staff_credentials SET failures=0, locked_until=NULL WHERE staff_id=:old"), args)
+            return {"ok": True}
         db.execute(text("""
             UPDATE staff_credentials SET is_admin=(staff_id=:new), failures=0, locked_until=NULL
             WHERE staff_id IN (:old,:new)
@@ -213,27 +235,14 @@ def same_site(request):
             (not origin or urlsplit(origin).netloc == request.headers.get("host")))
 
 
-def staff_route(path, method):
-    if path in ("/", "/index.html", "/waiter.html", "/bar.html",
-                "/api/auth/me", "/api/auth/logout", "/api/orders"):
+def staff_route(path):
+    if path in ("/", "/index.html", "/waiter.html", "/bar.html", "/manager.html",
+                "/history.html", "/api/auth/me", "/api/auth/logout"):
         return True
-    if path.startswith("/api/orders/"):
-        return True
-    # Only the dashboard's read endpoints. Account data, exports and all
-    # administrative writes stay private. Existing order operations are unchanged.
-    if method != "GET":
-        return False
-    if path in {
-        "/manager.html", "/history.html", "/api/stats", "/api/drinks",
-        "/api/recipes", "/api/substitutes/options", "/api/substitutes/groups",
-        "/api/ingredients", "/api/ingredients/alerts", "/api/stock-movements",
-        "/api/reorder", "/api/history", "/api/history/deletions",
-    }:
-        return True
-    return bool(re.fullmatch(
-        r"/api/(?:(?:recipes|ingredients|drinks)/[0-9]+|history/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:/orders)?)",
-        path,
-    ))
+    return path.startswith("/api/") and path.split("/", 3)[2] in {
+        "orders", "stats", "drinks", "recipes", "substitutes", "ingredients",
+        "stock-movements", "reorder", "history",
+    }
 
 
 async def protect(request, call_next):
@@ -247,7 +256,7 @@ async def protect(request, call_next):
         if path.startswith("/api/"):
             return JSONResponse({"detail": "請重新登入"}, 401)
         return RedirectResponse("/login.html", 303)
-    if not user["is_admin"] and not staff_route(path, request.method):
+    if not user["is_admin"] and not staff_route(path):
         return JSONResponse({"detail": "限管理員操作"}, 403)
     marker = identity.set(user)
     try:

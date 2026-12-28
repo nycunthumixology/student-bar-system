@@ -3,16 +3,8 @@
 document.addEventListener("DOMContentLoaded", async () => {
   const user = await sessionReady;
   if (!user) return;
-  const canManage = user.is_admin === true;
-  if (canManage) document.body.classList.add("can-manage");
-  else document.querySelector(".topbar h1").append("（唯讀）");
-  if (!canManage) {
-    document.querySelector("#movement-panel h2").textContent = "庫存異動紀錄";
-    document.querySelectorAll(".panel h2").forEach(heading => {
-      if (["原料管理", "飲品管理", "配方管理"].includes(heading.textContent))
-        heading.textContent = heading.textContent.replace("管理", "查詢");
-    });
-  }
+  const canManageAccounts = user.is_admin === true;
+  document.getElementById("account-controls").hidden = !canManageAccounts;
   const kpiRow = document.getElementById("kpi-row");
   const topDrinks = document.getElementById("top-drinks");
   const overdueList = document.getElementById("overdue-list");
@@ -270,7 +262,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const staffForm = document.getElementById("staff-add-form");
 
   async function refreshStaff() {
-    if (!canManage) return;
+    if (!canManageAccounts) return;
     const { ready, staff } = await apiGet("/staff");
     staffForm.hidden = !ready;
     if (!ready) {
@@ -283,9 +275,11 @@ document.addEventListener("DOMContentLoaded", async () => {
           <li class="group-item ${s.active ? "" : "staff-inactive"}">
             <strong>${escapeHtml(s.name)}</strong>
             <span class="group-members">${s.active ? "啟用中" : "已停用"}</span>
-            ${s.is_admin ? "<strong>管理員</strong>" : `
+            ${s.is_admin ? `<strong>管理員</strong>
+            ${s.id === user.id ? "" : `<button class="btn btn-small btn-ghost" data-demote="${s.id}" data-name="${escapeHtml(s.name)}">取消管理員</button>`}` : `
             ${s.active && s.configured ? s.verified
-              ? `<button class="btn btn-small btn-ghost" data-transfer="${s.id}" data-name="${escapeHtml(s.name)}">移交管理員</button>`
+              ? `<button class="btn btn-small btn-ghost" data-promote="${s.id}" data-name="${escapeHtml(s.name)}">升為管理員</button>
+                 <button class="btn btn-small btn-ghost" data-transfer="${s.id}" data-name="${escapeHtml(s.name)}">移交管理員</button>`
               : "<small>請先用目前的密碼登入一次，再重新整理後台</small>" : ""}
             <button class="btn btn-small btn-ghost" data-password="${s.id}" data-name="${escapeHtml(s.name)}"
               ${s.active ? "" : "disabled"}>${s.configured ? "重設密碼" : "設定密碼"}</button>
@@ -323,8 +317,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     buttons.forEach(b => b.disabled = true);
     handover.oncancel = ev => ev.preventDefault();
     try {
-      await apiSend("POST", "/auth/transfer/" + handover.dataset.key, {password:field.value});
+      const { action, key } = handover.dataset;
+      await apiSend("POST", "/auth/" + action + "/" + key, {password:field.value});
       handover.close();
+      if (action !== "transfer") {
+        showActionToast("權限已更新，請對方重新登入");
+        refreshStaff().catch(() => showActionToast("請重新整理名單核對權限"));
+        return;
+      }
       if (sessionChannel) sessionChannel.postMessage("logout");
       alert("移交完成，請接任者重新登入並確認後台。");
       location.replace("/login.html");
@@ -375,9 +375,19 @@ document.addEventListener("DOMContentLoaded", async () => {
     const btn = e.target.closest("button");
     if (!btn) return;
     try {
-      if (btn.dataset.transfer) {
-        handover.dataset.key = btn.dataset.transfer;
-        document.getElementById("transfer-target").textContent = "接任者　" + btn.dataset.name;
+      const action = ["promote", "demote", "transfer"].find(key => btn.dataset[key]);
+      if (action) {
+        handover.dataset.key = btn.dataset[action];
+        handover.dataset.action = action;
+        handover.querySelector("h2").textContent = btn.textContent;
+        document.getElementById("transfer-target").textContent = "對象　" + btn.dataset.name;
+        document.getElementById("role-effect").textContent = {
+          promote: "你會保留管理權。對方重新登入後也能管理所有帳號，包括取消你的管理權。",
+          demote: "對方所有裝置都會登出，重新登入後仍可使用全部營運功能。",
+          transfer: "你會成為一般社員，雙方所有裝置都須重新登入。其他管理員不受影響。"
+        }[action];
+        transferForm.querySelector('[type="submit"]').textContent =
+          action === "transfer" ? "確認移交並登出" : "確認" + btn.textContent;
         transferError.textContent = "";
         handover.showModal();
         return;
@@ -423,23 +433,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   // 無限制供應的原料不扣庫存，庫存數字就沒有意義，顯示「—」
   // （資料庫裡的數字還在，取消勾選後會回來）
   // 補貨點只有補貨建議自動算的那一種，低於補貨點的列用 markLowRows() 標色
-  function stockParams(i) {
-    if (canManage || !("bottle_ml" in i)) return "";
-    const fields = [
-      ["每瓶容量", i.bottle_ml, i.unit], ["每瓶單價", i.bottle_price, "元"],
-      ["每次訂購成本", i.order_cost, "元"], ["年持有成本率", i.holding_rate, "%"],
-      ["前置時間", i.lead_time_nights, "個營業夜"], ["服務水準", i.service_level, "%"]
-    ];
-    return `<details><summary>補貨參數</summary>${fields.map(([label, value, unit]) =>
-      `<div>${label}　${value == null ? "未指定" : fmtQty(value) + escapeHtml(unit)}</div>`
-    ).join("")}</details>`;
-  }
-
   function stockRow(i) {
     if (i.is_unlimited) {
       return `
       <tr class="row-unlimited">
-        <td>${escapeHtml(i.name)} <span class="badge badge-unlimited">無限制</span>${groupBadge(i)}${stockParams(i)}</td>
+        <td>${escapeHtml(i.name)} <span class="badge badge-unlimited">無限制</span>${groupBadge(i)}</td>
         <td class="stock-na">—</td>
         <td>${escapeHtml(i.unit)}</td>
         <td class="stock-actions">
@@ -451,7 +449,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     return `
       <tr data-ingredient="${i.id}">
-        <td>${escapeHtml(i.name)}${groupBadge(i)}${stockParams(i)}</td>
+        <td>${escapeHtml(i.name)}${groupBadge(i)}</td>
         <td>${fmtQty(i.current_stock)}</td>
         <td>${escapeHtml(i.unit)}</td>
         <td class="stock-actions">
@@ -1083,11 +1081,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   // ---------------- 配方管理 ----------------
   // 每列一個原料 + 用量；儲存時整組送出（PUT 會覆蓋該飲品的配方）
   function recipeRow(item, ingredients) {
-    if (!canManage) {
-      return `<tr><td>${escapeHtml(item.ingredient_name)}</td>
-        <td>${fmtQty(item.quantity_needed)}</td><td>${escapeHtml(item.unit)}</td>
-        <td class="recipe-note">${escapeHtml(item.note || "")}</td></tr>`;
-    }
     const unit = ingredients.find((i) => i.id === item.ingredient_id)?.unit ?? "";
     return `
       <tr data-recipe-row>
