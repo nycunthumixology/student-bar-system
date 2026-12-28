@@ -39,7 +39,10 @@ const sessionReady = (async () => {
   if (!res.ok) { location.replace("/login.html"); return; }
   const user = await res.json();
   const admin = document.querySelector('.role-links a[href="/manager.html"]');
-  if (admin && user.is_admin) admin.hidden = false;
+  if (admin) {
+    if (!user.is_admin) admin.querySelector("small").textContent = "唯讀 · 營業額、庫存與歷史";
+    admin.hidden = false;
+  }
   const button = document.getElementById("staff-change") || document.createElement("button");
   button.type = "button";
   button.className = "btn btn-small btn-ghost";

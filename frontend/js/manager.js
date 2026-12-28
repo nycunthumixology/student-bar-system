@@ -1,6 +1,18 @@
 // 經理頁面：儀表板（今日 KPI、熱門品項、超時訂單）+ 訂單總覽 + 庫存警示
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
+  const user = await sessionReady;
+  if (!user) return;
+  const canManage = user.is_admin === true;
+  if (canManage) document.body.classList.add("can-manage");
+  else document.querySelector(".topbar h1").append("（唯讀）");
+  if (!canManage) {
+    document.querySelector("#movement-panel h2").textContent = "庫存異動紀錄";
+    document.querySelectorAll(".panel h2").forEach(heading => {
+      if (["原料管理", "飲品管理", "配方管理"].includes(heading.textContent))
+        heading.textContent = heading.textContent.replace("管理", "查詢");
+    });
+  }
   const kpiRow = document.getElementById("kpi-row");
   const topDrinks = document.getElementById("top-drinks");
   const overdueList = document.getElementById("overdue-list");
@@ -258,6 +270,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const staffForm = document.getElementById("staff-add-form");
 
   async function refreshStaff() {
+    if (!canManage) return;
     const { ready, staff } = await apiGet("/staff");
     staffForm.hidden = !ready;
     if (!ready) {
@@ -410,11 +423,23 @@ document.addEventListener("DOMContentLoaded", () => {
   // 無限制供應的原料不扣庫存，庫存數字就沒有意義，顯示「—」
   // （資料庫裡的數字還在，取消勾選後會回來）
   // 補貨點只有補貨建議自動算的那一種，低於補貨點的列用 markLowRows() 標色
+  function stockParams(i) {
+    if (canManage || !("bottle_ml" in i)) return "";
+    const fields = [
+      ["每瓶容量", i.bottle_ml, i.unit], ["每瓶單價", i.bottle_price, "元"],
+      ["每次訂購成本", i.order_cost, "元"], ["年持有成本率", i.holding_rate, "%"],
+      ["前置時間", i.lead_time_nights, "個營業夜"], ["服務水準", i.service_level, "%"]
+    ];
+    return `<details><summary>補貨參數</summary>${fields.map(([label, value, unit]) =>
+      `<div>${label}　${value == null ? "未指定" : fmtQty(value) + escapeHtml(unit)}</div>`
+    ).join("")}</details>`;
+  }
+
   function stockRow(i) {
     if (i.is_unlimited) {
       return `
       <tr class="row-unlimited">
-        <td>${escapeHtml(i.name)} <span class="badge badge-unlimited">無限制</span>${groupBadge(i)}</td>
+        <td>${escapeHtml(i.name)} <span class="badge badge-unlimited">無限制</span>${groupBadge(i)}${stockParams(i)}</td>
         <td class="stock-na">—</td>
         <td>${escapeHtml(i.unit)}</td>
         <td class="stock-actions">
@@ -426,7 +451,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     return `
       <tr data-ingredient="${i.id}">
-        <td>${escapeHtml(i.name)}${groupBadge(i)}</td>
+        <td>${escapeHtml(i.name)}${groupBadge(i)}${stockParams(i)}</td>
         <td>${fmtQty(i.current_stock)}</td>
         <td>${escapeHtml(i.unit)}</td>
         <td class="stock-actions">
@@ -1058,6 +1083,11 @@ document.addEventListener("DOMContentLoaded", () => {
   // ---------------- 配方管理 ----------------
   // 每列一個原料 + 用量；儲存時整組送出（PUT 會覆蓋該飲品的配方）
   function recipeRow(item, ingredients) {
+    if (!canManage) {
+      return `<tr><td>${escapeHtml(item.ingredient_name)}</td>
+        <td>${fmtQty(item.quantity_needed)}</td><td>${escapeHtml(item.unit)}</td>
+        <td class="recipe-note">${escapeHtml(item.note || "")}</td></tr>`;
+    }
     const unit = ingredients.find((i) => i.id === item.ingredient_id)?.unit ?? "";
     return `
       <tr data-recipe-row>

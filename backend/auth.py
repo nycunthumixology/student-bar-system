@@ -1,6 +1,7 @@
 """個人帳號、登入階段與後台權限。"""
 import asyncio
 import hashlib
+import re
 import secrets
 from contextvars import ContextVar
 from urllib.parse import urlsplit
@@ -218,7 +219,21 @@ def staff_route(path, method):
         return True
     if path.startswith("/api/orders/"):
         return True
-    return method == "GET" and path in ("/api/drinks", "/api/recipes", "/api/substitutes/options")
+    # Only the dashboard's read endpoints. Account data, exports and all
+    # administrative writes stay private. Existing order operations are unchanged.
+    if method != "GET":
+        return False
+    if path in {
+        "/manager.html", "/history.html", "/api/stats", "/api/drinks",
+        "/api/recipes", "/api/substitutes/options", "/api/substitutes/groups",
+        "/api/ingredients", "/api/ingredients/alerts", "/api/stock-movements",
+        "/api/reorder", "/api/history", "/api/history/deletions",
+    }:
+        return True
+    return bool(re.fullmatch(
+        r"/api/(?:(?:recipes|ingredients|drinks)/[0-9]+|history/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:/orders)?)",
+        path,
+    ))
 
 
 async def protect(request, call_next):

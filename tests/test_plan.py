@@ -11,6 +11,18 @@ def test_login_plan_and_logout(browser, server, test_database_url):
     with engine.begin() as db:
         key = db.scalar(text("INSERT INTO staff(name) VALUES ('測試一') RETURNING id"))
         provision(db, key, password, True)
+        ingredient = db.scalar(text("INSERT INTO ingredients(name, unit, current_stock, bottle_price) "
+                                    "VALUES ('青檸汁','ml',1000,123) RETURNING id"))
+        db.execute(text("INSERT INTO recipes(drink_id,ingredient_id,quantity_needed) VALUES (:d,:i,10)"),
+                   {"d":server.drink_id,"i":ingredient})
+        db.execute(text("""
+            INSERT INTO daily_summary(business_date,total_orders,drinks_sold,overdue_orders,edit_rate,
+                                      unpaid_orders,top_drinks,revenue)
+            VALUES ('2026-01-01',1,1,0,0,0,'[]',100);
+            INSERT INTO historical_orders(business_date,order_id,table_number,items,item_count,quantity,
+                                          status,placed_at,payment_status,is_modified,modify_count)
+            VALUES ('2026-01-01',1,'1','歷史測試飲品',1,1,'delivered',now(),'paid',false,0)
+        """))
     page = browser.new_page(viewport={"width":390,"height":844})
     page.set_default_timeout(6000)
     errors = []
@@ -54,7 +66,26 @@ def test_login_plan_and_logout(browser, server, test_database_url):
         page.fill("[name=password]", individual)
         page.click("#login button")
         page.wait_for_url(server.base + "/")
-        assert not page.locator('a[href="/manager.html"]').is_visible()
+        page.click('a[href="/manager.html"]')
+        page.get_by_text("營運後台（唯讀）", exact=True).wait_for()
+        page.wait_for_selector("#kpi-row > *")
+        page.wait_for_selector("#drink-table-body tr td")
+        assert "測試用飲料" in page.inner_text("#drink-table-body")
+        page.click("#stock-table-body summary")
+        assert "123元" in page.inner_text("#stock-table-body")
+        page.locator("#recipe-table-body").get_by_text("青檸汁", exact=True).wait_for()
+        assert page.locator("#recipe-table-body :is(input,select,button)").count() == 0
+        for selector in ("#staff-panel", "#movement-form", "#ingredient-add-form",
+                         "#drink-add-form", "#group-add-form", "#recipe-save",
+                         "[data-edit-drink]", "[data-delete-drink]"):
+            assert not page.locator(selector).first.is_visible(), selector
+        page.click('a[href="/history.html"]')
+        page.get_by_text("歷史數據（唯讀）", exact=True).wait_for()
+        page.click(".history-row")
+        page.get_by_text("歷史測試飲品", exact=True).wait_for()
+        assert not page.locator("[data-delete-day]:visible, a[download]:visible").count()
+        page.goto(server.base + "/")
+        page.wait_for_selector(".landing button")
         assert page.request.get(server.base+"/api/staff").status == 403
         page.locator(".landing button").click()
         page.wait_for_url("**/login.html")
@@ -74,6 +105,11 @@ def test_login_plan_and_logout(browser, server, test_database_url):
         page.locator("#staff-panel summary").click()
         page.locator("#transfer-history li").wait_for()
         assert "測試一 → 測試二" in page.inner_text("#transfer-history")
+        page.wait_for_selector("[data-edit-stock]")
+        page.click('a[href="/history.html"]')
+        page.click(".history-row")
+        page.wait_for_selector("[data-delete-day]")
+        page.wait_for_selector("a[download]")
         assert not errors
     finally:
         page.close()
