@@ -552,6 +552,7 @@ function setupAndonToasts(containerId = "andon-toasts") {
 
 async function apiGet(path) {
   const res = await fetch(`${API_BASE}${path}`);
+  if (res.status === 401) location.replace("/login.html");
   if (!res.ok) throw new Error(`GET ${path} 失敗: ${res.status}`);
   return res.json();
 }
@@ -576,6 +577,7 @@ async function apiSend(method, path, body) {
     headers: { "Content-Type": "application/json" },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
+  if (res.status === 401) location.replace("/login.html");
   if (!res.ok) {
     let detail = `${res.status}`;
     try { detail = (await res.json()).detail ?? detail; } catch (_) {}
@@ -589,7 +591,7 @@ async function apiSend(method, path, body) {
 function escapeHtml(text) {
   const div = document.createElement("div");
   div.textContent = text ?? "";
-  return div.innerHTML;
+  return div.innerHTML.replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
 // 數量顯示：去掉浮點誤差與多餘的 0（1.7999999999999998 → 1.8、3.0 → 3）

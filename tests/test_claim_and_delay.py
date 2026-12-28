@@ -16,11 +16,8 @@ from sqlalchemy import text
 
 
 def _client():
-    from fastapi.testclient import TestClient
-
-    from backend.main import app
-
-    return TestClient(app)
+    from router_client import router_client
+    return router_client()
 
 
 def _scalar(engine, sql, **params):
@@ -69,7 +66,17 @@ def _overdue_ids(client):
 # 工作人員名單
 # ---------------------------------------------------------------------------
 def test_staff_list(shop):
-    engine, client, _ = shop
+    import secrets
+    from fastapi.testclient import TestClient
+    from backend.main import app
+    from backend.auth import provision
+    engine, _, _ = shop
+    pw = secrets.token_urlsafe(18)
+    with engine.begin() as db:
+        key = db.scalar(text("INSERT INTO staff(name) VALUES ('店長') RETURNING id"))
+        provision(db, key, pw, True)
+    client = TestClient(app)
+    assert client.post("/api/auth/login", json={"name":"店長", "password":pw}).is_success
     a = client.post("/api/staff", json={"name": " 小明 "}).json()
     client.post("/api/staff", json={"name": "小華"})
     assert client.post("/api/staff", json={"name": "小明"}).status_code == 409
@@ -77,9 +84,9 @@ def test_staff_list(shop):
 
     client.patch(f"/api/staff/{a['id']}", json={"active": False})
     active = [s["name"] for s in client.get("/api/staff?active_only=true").json()["staff"]]
-    assert active == ["小華"]                                   # 停用的不出現在選單
+    assert sorted(active) == sorted(["小華","店長"])                                   # 停用的不出現在選單
     everyone = client.get("/api/staff").json()["staff"]
-    assert {s["name"]: s["active"] for s in everyone} == {"小明": False, "小華": True}
+    assert {s["name"]: s["active"] for s in everyone} == {"小明": False, "小華": True, "店長": True}
     assert client.delete(f"/api/staff/{a['id']}").status_code == 204
     assert client.delete(f"/api/staff/{a['id']}").status_code == 404
 
@@ -301,7 +308,7 @@ def test_works_before_migration(shop):
     gid = order()
     with engine.connect() as conn:
         conn.execute(text("DROP TABLE order_delays"))
-        conn.execute(text("DROP TABLE staff"))
+        conn.execute(text("DROP TABLE staff_sessions, staff_credentials, staff"))
         conn.execute(text("ALTER TABLE order_groups DROP COLUMN claimed_by"))
         conn.execute(text("ALTER TABLE order_groups DROP COLUMN claimed_at"))
         conn.execute(text("ALTER TABLE order_events DROP COLUMN detail"))

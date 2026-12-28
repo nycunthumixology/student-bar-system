@@ -11,10 +11,11 @@ from backend.database import _column_exists, rows_to_dicts, table_exists
 
 # 沒帶名字時記這個（例如舊版頁面、或直接打 API）
 UNKNOWN_ACTOR = "未記錄"
-# 服務生頁沒有選名字，一律記這個
+# 舊請求使用的預設稱呼，已登入時以帳號姓名為準
 WAITER = "服務生"
 
 EVENT_LABELS = {
+    "create": "建立訂單", "edit": "修改訂單", "payment": "變更付款",
     "start": "開始製作",
     "complete": "完成",
     "deliver": "送達",
@@ -94,3 +95,13 @@ def list_events(conn: Connection, group_id: int) -> list[dict]:
         if row["actor"] == "bar":
             row["actor"] = "吧台（未記錄名字）"
     return rows
+
+
+def record_action(db, ids, event, status):
+    from backend.auth import identity
+    user = identity.get()
+    if user and ready(db):
+        db.execute(text("""
+            INSERT INTO order_events(group_id,event_type,from_status,to_status,actor)
+            SELECT unnest(CAST(:ids AS integer[])), :event, :status, :status, :name
+        """), {"ids": ids, "event": event, "status": status, "name": user["name"]})

@@ -18,11 +18,8 @@ from sqlalchemy import text
 
 def _client():
     """等 fresh_db 設好 DATABASE_URL 才 import（理由同 test_orders_without_order_events）。"""
-    from fastapi.testclient import TestClient
-
-    from backend.main import app
-
-    return TestClient(app)
+    from router_client import router_client
+    return router_client()
 
 
 def _scalar(engine, sql, **params):

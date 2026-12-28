@@ -97,4 +97,6 @@ def submit(db, cart):
                                            for k, v in total.items()])
     if moves:
         db.execute(inventory._LOG_SQL, moves)
+    from backend.order_log import record_action
+    record_action(db, groups, "create", "new")
     return groups, list(total)

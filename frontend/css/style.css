@@ -1091,3 +1091,15 @@ form select, .field select, .edit-item select, .edit-form select,
 #cart-check { margin: .55rem 0; font-size: .9rem; color: var(--success); }
 #cart-check.check-error { color: var(--danger); }
 .cart-actions { flex-wrap: wrap; }
+
+.login-box { width:min(92vw, 380px); display:grid; gap:1rem; text-align:left; padding:1.6rem; }
+.login-box label { display:grid; gap:.4rem; }
+.login-box input { font:inherit; padding:.75rem; border:1px solid #8888; border-radius:.5rem; }
+.login-box [role=alert] { color:#d44; }
+.role-links a[hidden] { display:none; }
+#mix-plan, #active-plan { margin:.6rem 0; border:1px solid #8885; border-radius:.65rem; padding:.6rem; }
+#mix-plan summary, #active-plan summary { cursor:pointer; font-weight:700; }
+:is(#mix-list, #active-list) { max-height:34vh; overflow:auto; margin:.5rem 0; padding-left:1.6rem; }
+:is(#mix-list, #active-list) li { padding:.6rem .25rem; border-top:1px solid #8884; overflow-wrap:anywhere; }
+:is(#mix-list, #active-list) small { display:block; margin:.3rem 0; }
+:is(#mix-list, #active-list) li:first-child { background:#19ac9014; }

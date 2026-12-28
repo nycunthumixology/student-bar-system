@@ -10,7 +10,7 @@ def test_batch_filter_recipe_and_rapid_completion(browser, server):
                                      json={"status":state, "actor":actor}).is_success
         status(3, "preparing")
         page.add_init_script("localStorage.setItem('bar_staff_name', '甲')")
-        screen = Screen(page, "bar", server.base)
+        screen = Screen(page, "bar", server.base, "甲")
         screen.open()
         screen.wait_card(ids[0], PUSH_MS, "未出現新單")
         assert "× 3" in page.locator("#drink-totals").inner_text()
@@ -60,7 +60,7 @@ def test_select_card_by_tap_without_triggering_other_actions(browser, server):
     try:
         key = server.new_order("7")
         page.add_init_script("localStorage.setItem('bar_staff_name', '甲')")
-        screen = Screen(page, "bar", server.base)
+        screen = Screen(page, "bar", server.base, "甲")
         screen.open()
         screen.wait_card(key, PUSH_MS, "新訂單沒有出現")
         card = page.locator(f'#queue-new li[data-id="{key}"]')

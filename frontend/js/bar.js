@@ -22,7 +22,7 @@ const REVERT_LABEL = {
   completed: "↩ 退回製作中",
 };
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
   const queues = {
     new: document.getElementById("queue-new"),
     preparing: document.getElementById("queue-preparing"),
@@ -73,6 +73,45 @@ document.addEventListener("DOMContentLoaded", () => {
     batchBtn.disabled = batchRunning || !selected.size;
   }
 
+  const planList = document.getElementById("mix-list");
+  function renderPlan(items, active = false) {
+    const groups = mixPlan(items, active ? "preparing" : "new");
+    const list = active ? document.getElementById("active-list") : planList;
+    const first = groups[0];
+    if (active) {
+      document.getElementById("active-title").textContent =
+        `製作中彙整 · ${groups.length} 組 / ${groups.reduce((sum,g) => sum + g.count, 0)} 杯`;
+    } else document.getElementById("mix-next").textContent = first
+      ? `建議先做｜${first.name} × ${first.count} ${first.custom ? "（客製）" : ""} · 共 ${groups.length} 組`
+      : "目前沒有待接的飲品";
+    const html = groups.map(g => {
+      const priority = g.minutes >= g.limit ? "已超時" : g.minutes >= g.limit-5
+        ? "即將超時" : g.tickets.size > 1 ? "可併做" : "依等候時間";
+      const tickets = [...g.tickets].map(([id,t]) =>
+        `${escapeHtml(t.table)} × ${t.count}（#${id}）`).join("、");
+      if (active) return `<li><strong>${escapeHtml(g.name)} × ${g.count}</strong>
+        ${escapeHtml(g.custom)}<small>${escapeHtml(g.owner)} · ${priority}</small>
+        <small>${tickets}</small></li>`;
+      return `<li><strong>${escapeHtml(g.name)} × ${g.count}</strong>
+        ${escapeHtml(g.custom)}<small>${priority} · 最久等候 ${Math.floor(g.minutes)} 分</small>
+        <small>${tickets}</small>
+        <button type="button" class="btn btn-small btn-ghost" data-pick-tickets="${[...g.tickets.keys()].join(",")}">
+        只選這 ${g.tickets.size} 張單</button>${g.mixed ? " 含其他品項，接單時會整張接取" : ""}</li>`;
+    }).join("");
+    if (list.innerHTML !== html) list.innerHTML = html;
+  }
+  planList.onclick = e => {
+    const ids = e.target.closest("[data-pick-tickets]")?.dataset.pickTickets;
+    if (!ids || batchRunning) return;
+    selected.clear();
+    for (const id of ids.split(",")) if (eligible.includes(id) && !busy.has(id)) selected.add(id);
+    syncButtons();
+  };
+  setInterval(() => {
+    renderPlan(orders);
+    renderPlan(orders.filter(o => !mine || o.claimed_by === myName()), true);
+  }, 10000);
+
   function renderTotals(items) {
     // 僅計未延後且仍在等待的杯，客製另標，不能直接當成同一份配方。
     const counts = new Map();
@@ -88,7 +127,7 @@ document.addEventListener("DOMContentLoaded", () => {
         counts.set(item.drink_id, entry);
       }
     }
-    const active = new Set(items.map(o => String(o.id)));
+    const active = new Set(eligible);
     for (const id of selected) if (!active.has(id)) selected.delete(id);
     const html = [...counts.values()].map(c =>
       `<span>${escapeHtml(c.name)} <b>× ${c.qty}</b>${c.custom ? `（客製 ${c.custom}）` : ""}</span>`
@@ -137,102 +176,11 @@ document.addEventListener("DOMContentLoaded", () => {
   const alerted = new Set();
 
   // ---------------- 目前是誰（認領人） ----------------
-  // 名字存在這台裝置的 localStorage；沒有登入，這只是「這台現在誰在用」
-  const STAFF_KEY = "bar_staff_name";
-  const staffName = document.getElementById("staff-name");
-  const staffDialog = document.getElementById("staff-dialog");
-  const staffOptions = document.getElementById("staff-options");
-  let pickResolve = null;
+  const user = await sessionReady;
+  if (!user) return;
+  const myName = () => user.name;
+  const ensureName = myName;
 
-  function myName() {
-    try {
-      return localStorage.getItem(STAFF_KEY) || "";
-    } catch {
-      return "";
-    }
-  }
-  function renderMyName() {
-    staffName.textContent = myName() || "未選";
-    staffName.classList.toggle("staff-unset", !myName());
-  }
-
-  // 跳出選名字的視窗，回傳選到的名字（按取消回 ""）
-  const staffInput = document.getElementById("staff-input");
-  const staffError = document.getElementById("staff-error");
-  let activeStaff = []; // 選單裡啟用中的名字
-
-  async function pickName() {
-    staffOptions.innerHTML = '<p class="placeholder">載入中…</p>';
-    staffInput.value = "";
-    staffError.textContent = "";
-    staffDialog.showModal();
-    staffInput.focus();
-    try {
-      const { ready, staff } = await apiGet("/staff?active_only=true");
-      activeStaff = staff.map((s) => s.name);
-      staffOptions.innerHTML = staff.length
-        ? staff.map((s) => `<button type="button" class="btn staff-option" data-name="${
-            escapeHtml(s.name)}">${escapeHtml(s.name)}</button>`).join("")
-        : ready
-          ? ""
-          : '<p class="placeholder">資料庫還沒升級，請先執行 python init_db.py。</p>';
-    } catch (err) {
-      staffOptions.innerHTML = `<p class="placeholder">讀取失敗：${escapeHtml(err.message)}</p>`;
-    }
-    return new Promise((resolve) => { pickResolve = resolve; });
-  }
-
-  // 直接輸入名字：加進工作人員名單（和後台新增是同一個 API），然後選它。
-  // 名單裡已經有的啟用中名字就直接選；已停用的要到後台重新啟用
-  document.getElementById("staff-add").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const name = staffInput.value.trim();
-    staffError.textContent = "";
-    if (!name) {
-      staffError.textContent = "請輸入名字";
-      return;
-    }
-    if (activeStaff.includes(name)) {
-      closePicker(name);
-      return;
-    }
-    try {
-      await apiSend("POST", "/staff", { name });
-      closePicker(name);
-    } catch (err) {
-      staffError.textContent = err.message === "名單裡已經有這個名字"
-        ? "這個名字已經停用，請到後台「工作人員名單」重新啟用"
-        : `沒有加入：${err.message}`;
-    }
-  });
-  function closePicker(name) {
-    if (name) {
-      try {
-        localStorage.setItem(STAFF_KEY, name);
-      } catch { /* 無痕模式存不了，這次照樣用 */ }
-      renderMyName();
-    }
-    staffDialog.close();
-    pickResolve?.(name || myName());
-    pickResolve = null;
-  }
-  staffOptions.addEventListener("click", (e) => {
-    const b = e.target.closest("[data-name]");
-    if (b) closePicker(b.dataset.name);
-  });
-  document.getElementById("staff-cancel").addEventListener("click", () => closePicker(""));
-  staffDialog.addEventListener("cancel", () => closePicker(""));
-  document.getElementById("staff-change").addEventListener("click", async () => {
-    await pickName();
-    await refresh(); // 「改由我做」按鈕要跟著目前的人變
-  });
-  renderMyName();
-
-  // 要記名字的動作（開始製作、改由我做）：還沒選就先選，選完再繼續
-  async function ensureName() {
-    return myName() || (await pickName());
-  }
-  // 已完成／已送達的卡片：多列出四個階段的時間，方便事後核對
   function card(order) {
     const ref = order[ANDON_REF_FIELD[order.status]] ?? order.placed_at;
     // 別人在做的單，給一顆「改由我做」
@@ -379,6 +327,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (status === "new") {
         items.sort((a, b) => Number(isDelayed(a)) - Number(isDelayed(b)));
         renderTotals(items);
+        renderPlan(items);
       } else {
         const count = items.length;
         if (mine) {
@@ -386,6 +335,7 @@ document.addEventListener("DOMContentLoaded", () => {
           for (let i = items.length - 1; i >= 0; --i)
             if (!name || items[i].claimed_by !== name) items.splice(i, 1);
         }
+        renderPlan(items, true);
         document.getElementById("mine-count").textContent = mine
           ? `${myName()} · ${items.length} / ${count} 張` : `共 ${count} 張`;
       }

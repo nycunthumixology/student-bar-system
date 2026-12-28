@@ -39,11 +39,8 @@ def _client():
 
     不用 with TestClient(app)：那會跑 lifespan，把 23:59 的結算排程也一起啟動。
     """
-    from fastapi.testclient import TestClient
-
-    from backend.main import app
-
-    return TestClient(app)
+    from router_client import router_client
+    return router_client()
 
 
 def test_list_orders_ok_without_order_events(fresh_db):
